@@ -1,18 +1,41 @@
 """
 Kestrel - patrol.py
-First autonomous patrol: take off, fly a square, land.
+Autonomous patrol: fly laps of a square, and fly home
+by itself when the battery gets low.
 """
+import time 
+import sys
 from pymavlink import mavutil
 
-ALTITUDE = 10     # metres - high enough to clear fences and buildings
-SIDE = 20         # metres - size of the square patrol
-TOLERANCE = 1.0   # metres - "close enough" to count a corner as reached
+ALTITUDE = 10       # metres - high enough to clear fences and buildings
+SIDE = 20           # metres - size of the square patrol
+TOLERANCE = 1.0     # metres - "close enough" to count a corner as reached
+BATTERY_LIMIT = 30  # percent - leave enough charge to get home safely
 
-# MAVProxy forwards the drone's messages to this port, so we listen here
 drone = mavutil.mavlink_connection("tcp:127.0.0.1:5762")
-drone.wait_heartbeat()  # don't send commands until we know the drone is talking
-drone.mav.request_data_stream_send(drone.target_system, drone.target_component, mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1)
+drone.wait_heartbeat()
+# Ask the drone to stream position and status 4 times a second
+drone.mav.request_data_stream_send(
+    drone.target_system, drone.target_component,
+    mavutil.mavlink.MAV_DATA_STREAM_ALL, 4, 1)
 print("Connected to drone", drone.target_system)
+
+battery = 100  # last battery reading we heard, updated as we fly
+
+def go_home():
+    """RTL = Return To Launch: flies back to take-off point and lands."""
+    drone.set_mode(drone.mode_mapping()["RTL"])
+    print(f"Battery at {battery}% - returning home")
+    sys.exit()  # stop the script - the drone handles the rest itself
+
+def check_battery(msg):
+    """Read the battery from a status message; go home if it's too low."""
+    global battery  # update the variable outside this function
+    # -1 means the drone doesn't know its battery level, so skip it
+    if msg.battery_remaining != -1:
+        battery = msg.battery_remaining
+        if battery <= BATTERY_LIMIT:
+            go_home()
 
 # GUIDED mode lets a computer, not a pilot, give the drone its targets
 drone.set_mode(drone.mode_mapping()["GUIDED"])
@@ -40,21 +63,26 @@ def fly_to(north, east):
     drone.mav.set_position_target_local_ned_send(
         0, drone.target_system, drone.target_component,
         mavutil.mavlink.MAV_FRAME_LOCAL_NED,
-        0b110111111000,  # mask: use position only, ignore speed/acceleration
+        0b110111111000,  # mask: use position only
         north, east, -ALTITUDE,
         0, 0, 0, 0, 0, 0, 0, 0)
-    # Keep checking where we are until we reach the corner
     while True:
-        pos = drone.recv_match(type="LOCAL_POSITION_NED", blocking=True)
-        distance = ((pos.x - north) ** 2 + (pos.y - east) ** 2) ** 0.5
+        # Listen for BOTH position and battery messages while flying
+        msg = drone.recv_match(type=["LOCAL_POSITION_NED", "SYS_STATUS"],
+                               blocking=True)
+        if msg.get_type() == "SYS_STATUS":
+            check_battery(msg)  # safety first: check before anything else
+            continue
+        distance = ((msg.x - north) ** 2 + (msg.y - east) ** 2) ** 0.5
         if distance < TOLERANCE:
-            print(f"Reached corner ({north}, {east})")
+            print(f"Reached corner ({north}, {east}) - battery {battery}%")
+            time.sleep(3)
             return
 
-# The patrol: four corners of a square, ending back home
-for corner in [(SIDE, 0), (SIDE, SIDE), (0, SIDE), (0, 0)]:
-    fly_to(*corner)
-
-# LAND mode brings it down and disarms by itself
-drone.set_mode(drone.mode_mapping()["LAND"])
-print("Patrol complete - landing")
+# Keep patrolling laps until the battery says it's time to go home
+lap = 1
+while True:
+    print(f"--- Lap {lap} ---")
+    for corner in [(SIDE, 0), (SIDE, SIDE), (0, SIDE), (0, 0)]:
+        fly_to(*corner)
+    lap += 1
