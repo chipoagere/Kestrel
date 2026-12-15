@@ -1,0 +1,10 @@
+# Model weights are large binaries; download yolo11n.pt rather than commit it.
+*.pt
+# Site layout is sensitive for a security system; keep it out of git.
+config.yaml
+config.yaml.tmp
+# Evidence produced at runtime.
+intrusions.log
+snapshots/
+__pycache__/
+.pytest_cache/

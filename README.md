@@ -20,24 +20,48 @@ Kestrel runs on [ArduPilot](https://ardupilot.org), the open-source autopilot, a
 1. Start the simulator (from the `ardupilot` folder):
    `Tools/autotest/sim_vehicle.py -v ArduCopter --console --map -w`
 2. Wait for GPS lock, then in a second terminal:
-   `python3 patrol.py`
+   `source ~/kestrel-ai/bin/activate && python3 kestrel.py`
+
+`kestrel.py` first asks for the mission settings (press Enter to accept a
+default) and saves them to `config.yaml`. Next time it shows the saved
+settings and asks whether to **use**, **edit** or **start new**.
+Use `--config other.yaml` to keep settings for several sites.
+
+> Phase 1 status: `kestrel.py` only sets up the config. Until Phase 2 is
+> done, fly with the old `python3 patrol.py` + `python3 detect.py`.
 
 ## Settings
 
-Edit the values at the top of `patrol.py`:
+| Setting | Default | Allowed | What it does |
+|---|---|---|---|
+| `patrol_altitude_m` | 10 m | 5–120 | Patrol height |
+| `perimeter` | 4 points | ≥3, no crossings | Route as (north, east) metres from take-off |
+| `geofence_margin_m` | 10 m | 2–100 | How far outside the perimeter the drone may go |
+| `battery_return_pct` | 30% | 15–80 | When to return home |
+| `scan_speed_dps` | 30°/s | 5–90 | How fast it turns while scanning |
+| `standoff_m` | 15 m | **≥10** | Closest it may get to a person |
+| `min_investigate_alt_m` | 8 m | **≥5** | Lowest it may fly while investigating |
+| `observe_seconds` | 20 s | 5–300 | How long to record a suspicious person |
+| `lost_timeout_s` | 10 s | 2–120 | Give up if the person is out of view this long |
+| `working_hours` | 06:00-18:00 | HH:MM-HH:MM | Overnight windows like 22:00-06:00 work |
+| `zones` | none | | Named polygons: `work_area`, `restricted`, `fence_buffer` |
+| `assessment` | see file | | Suspicion weights and thresholds (used from Phase 4) |
 
-| Setting | Default | What it does |
-|---|---|---|
-| `ALTITUDE` | 10 m | Patrol height |
-| `SIDE` | 20 m | Size of the patrol square |
-| `BATTERY_LIMIT` | 30% | When to return home |
-| `SCAN_SPEED` | 30°/s | How fast it turns while scanning |
+Every value is checked whenever the file is loaded, including after hand
+edits; unknown keys are rejected so a typo can't silently disable a limit.
+
+## Tests
+
+`source ~/kestrel-ai/bin/activate && python -m pytest`
+
+No simulator needed.
 
 ## Roadmap
 
-- [ ] Custom perimeter routes shaped like a real site boundary
-- [ ] Simulated camera in Gazebo
-- [ ] AI detection of people and vehicles
+- [x] Setup wizard and validated config file
+- [x] Custom perimeter routes shaped like a real site boundary
+- [x] Simulated camera in Gazebo
+- [x] AI detection of people (vehicles to come)
 - [ ] Alerts to a security dashboard
 - [ ] Testing on real hardware (PX4/ArduPilot dev kit)
 - [ ] Drone-in-a-box: automatic docking and recharging
