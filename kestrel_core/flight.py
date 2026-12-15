@@ -190,15 +190,27 @@ class Flight:
     def arm(self, timeout: float = 90) -> None:
         """GUIDED lets this program, not a pilot, give the targets. Arming is
         retried because the autopilot refuses until GPS and EKF are ready."""
-        self.set_mode("GUIDED")
-        self.wait_until(lambda t: t.mode == "GUIDED", 10, "GUIDED mode")
         end = time.monotonic() + timeout
-        while not self.telemetry().armed:
+        while True:
+            t = self.telemetry()
+            if t.armed:
+                break
             if time.monotonic() > end:
                 raise FlightError("drone would not arm; check the autopilot messages above")
-            self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+            # Re-check GUIDED before every attempt: the mode can drop back
+            # while the EKF is still settling, and arming in STABILIZE gives
+            # a drone that ignores our take-off command.
+            if t.mode != "GUIDED":
+                self.set_mode("GUIDED")
+            else:
+                self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
             time.sleep(2)
-        self.log("Armed")
+        time.sleep(1)  # let a heartbeat with the post-arm mode arrive
+        mode = self.telemetry().mode
+        if mode != "GUIDED":
+            self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
+            raise FlightError(f"armed in {mode} instead of GUIDED; disarmed for safety, try again")
+        self.log("Armed in GUIDED")
 
     def takeoff(self, alt: float) -> bool:
         problems = self.gate.check_target(0.0, 0.0, alt, investigating=False)
