@@ -1,0 +1,247 @@
+"""
+Everything that talks MAVLink to the autopilot lives here.
+
+One background thread reads every incoming message and keeps the latest
+telemetry, so the mission never blocks waiting for a message. The old
+patrol.py froze for 12 s during each scan because it slept instead of
+reading, which also paused its battery checks.
+
+Every position target goes through the SafetyGate first. If the gate says
+no, the command is never sent.
+"""
+from __future__ import annotations
+
+import copy
+import math
+import threading
+import time
+from dataclasses import dataclass
+
+from pymavlink import mavutil
+
+from .safety import SafetyGate
+
+mavlink = mavutil.mavlink
+
+# type_mask bits for SET_POSITION_TARGET_LOCAL_NED: a set bit means "ignore".
+# Bits 3-8 (velocity, acceleration) are always ignored; we send positions only.
+_IGNORE_VEL_ACC = 0b000111111000
+_IGNORE_YAW = 1 << 10
+_IGNORE_YAW_RATE = 1 << 11
+
+
+@dataclass
+class Telemetry:
+    north: float = 0.0
+    east: float = 0.0
+    alt: float = 0.0                       # metres above home
+    heading_deg: float = 0.0               # 0 = north, clockwise
+    lat: float | None = None
+    lon: float | None = None
+    battery_pct: float | None = None
+    armed: bool = False
+    mode: str = ""
+    gimbal_pitch_deg: float = 0.0          # best known camera pitch
+    t_position: float = 0.0                # monotonic time of last update
+    t_battery: float = 0.0
+    t_heartbeat: float = 0.0
+
+
+class FlightError(RuntimeError):
+    pass
+
+
+class Flight:
+    def __init__(self, url: str, gate: SafetyGate, log=print):
+        self.url = url
+        self.gate = gate
+        self.log = log
+        self.m = None
+        self._tel = Telemetry()
+        self._tel_lock = threading.Lock()
+        # pymavlink isn't designed for two threads sending at once (they
+        # share a packet sequence counter), so all sends take this lock.
+        self._send_lock = threading.Lock()
+        self._stop = threading.Event()
+        self._reader: threading.Thread | None = None
+        self._commanded_pitch = 0.0
+        self._measured_pitch: tuple[float, float] | None = None  # (pitch, time)
+
+    # ---------- connection and telemetry ----------
+
+    def connect(self, timeout: float = 60) -> None:
+        # source_system 255 is the standard ground-station ID (SYSID_MYGCS),
+        # so ArduPilot's GCS failsafe treats our heartbeat as "the operator
+        # link is alive".
+        self.m = mavutil.mavlink_connection(
+            self.url, source_system=255,
+            source_component=mavlink.MAV_COMP_ID_ONBOARD_COMPUTER)
+        if self.m.wait_heartbeat(timeout=timeout) is None:
+            raise FlightError(f"no heartbeat from the drone on {self.url} within {timeout:g} s")
+        self.m.mav.request_data_stream_send(
+            self.m.target_system, self.m.target_component,
+            mavlink.MAV_DATA_STREAM_ALL, 10, 1)
+        self._reader = threading.Thread(target=self._read_loop, name="mavlink-reader", daemon=True)
+        self._reader.start()
+        self.log(f"Connected to drone (system {self.m.target_system}) on {self.url}")
+
+    def close(self) -> None:
+        self._stop.set()
+        if self._reader:
+            self._reader.join(timeout=2)
+        if self.m:
+            self.m.close()
+
+    def telemetry(self) -> Telemetry:
+        with self._tel_lock:
+            t = copy.copy(self._tel)
+        # Prefer what the gimbal reports; fall back to what we asked for
+        # (servo gimbals in SITL may not report their angle at all).
+        if self._measured_pitch and time.monotonic() - self._measured_pitch[1] < 1.0:
+            t.gimbal_pitch_deg = self._measured_pitch[0]
+        else:
+            t.gimbal_pitch_deg = self._commanded_pitch
+        return t
+
+    def _read_loop(self) -> None:
+        last_hb = 0.0
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if now - last_hb >= 1.0:
+                # Our heartbeat tells the autopilot this program is alive.
+                self._send(lambda: self.m.mav.heartbeat_send(
+                    mavlink.MAV_TYPE_ONBOARD_CONTROLLER, mavlink.MAV_AUTOPILOT_INVALID, 0, 0, 0))
+                last_hb = now
+            try:
+                msg = self.m.recv_match(blocking=True, timeout=0.2)
+            except Exception as e:  # a broken link must not kill the reader
+                self.log(f"MAVLink read error: {e}")
+                time.sleep(0.5)
+                continue
+            if msg is not None:
+                self._handle(msg, time.monotonic())
+
+    def _handle(self, msg, now: float) -> None:
+        kind = msg.get_type()
+        with self._tel_lock:
+            t = self._tel
+            if kind == "HEARTBEAT":
+                # Only the autopilot's heartbeat, not other ground stations'.
+                if msg.get_srcSystem() == self.m.target_system and msg.type != mavlink.MAV_TYPE_GCS \
+                        and msg.autopilot != mavlink.MAV_AUTOPILOT_INVALID:
+                    t.armed = bool(msg.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+                    t.mode = mavutil.mode_string_v10(msg)
+                    t.t_heartbeat = now
+            elif kind == "LOCAL_POSITION_NED":
+                t.north, t.east = msg.x, msg.y
+                t.t_position = now
+            elif kind == "GLOBAL_POSITION_INT":
+                t.alt = msg.relative_alt / 1000
+                t.lat, t.lon = msg.lat / 1e7, msg.lon / 1e7
+            elif kind == "ATTITUDE":
+                t.heading_deg = math.degrees(msg.yaw) % 360
+            elif kind == "SYS_STATUS":
+                if msg.battery_remaining != -1:
+                    t.battery_pct = msg.battery_remaining
+                    t.t_battery = now
+            elif kind == "BATTERY_STATUS":
+                # Fallback for autopilots that leave SYS_STATUS's field at -1.
+                if msg.battery_remaining != -1 and now - t.t_battery > 2:
+                    t.battery_pct = msg.battery_remaining
+                    t.t_battery = now
+            elif kind == "STATUSTEXT":
+                if msg.severity <= mavlink.MAV_SEVERITY_WARNING:
+                    self.log(f"Autopilot: {msg.text}")
+        # Outside the telemetry lock: these only touch their own fields.
+        if kind == "MOUNT_STATUS":
+            self._measured_pitch = (msg.pointing_a / 100, now)
+        elif kind == "GIMBAL_DEVICE_ATTITUDE_STATUS":
+            w, x, y, z = msg.q
+            if not any(math.isnan(v) for v in msg.q):
+                # Quaternion -> pitch (standard aerospace formula).
+                s = max(-1.0, min(1.0, 2 * (w * y - z * x)))
+                self._measured_pitch = (math.degrees(math.asin(s)), now)
+
+    def _send(self, fn) -> None:
+        with self._send_lock:
+            fn()
+
+    def _command(self, cmd, *params) -> None:
+        p = list(params) + [0] * (7 - len(params))
+        self._send(lambda: self.m.mav.command_long_send(
+            self.m.target_system, self.m.target_component, cmd, 0, *p))
+
+    # ---------- mode, arming, take-off ----------
+
+    def set_mode(self, name: str) -> None:
+        mapping = self.m.mode_mapping()
+        if name not in mapping:
+            raise FlightError(f"autopilot has no {name} mode")
+        self._send(lambda: self.m.set_mode(mapping[name]))
+
+    def wait_until(self, check, timeout: float, what: str) -> None:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if check(self.telemetry()):
+                return
+            time.sleep(0.2)
+        raise FlightError(f"timed out waiting for {what}")
+
+    def arm(self, timeout: float = 90) -> None:
+        """GUIDED lets this program, not a pilot, give the targets. Arming is
+        retried because the autopilot refuses until GPS and EKF are ready."""
+        self.set_mode("GUIDED")
+        self.wait_until(lambda t: t.mode == "GUIDED", 10, "GUIDED mode")
+        end = time.monotonic() + timeout
+        while not self.telemetry().armed:
+            if time.monotonic() > end:
+                raise FlightError("drone would not arm; check the autopilot messages above")
+            self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 1)
+            time.sleep(2)
+        self.log("Armed")
+
+    def takeoff(self, alt: float) -> bool:
+        problems = self.gate.check_target(0.0, 0.0, alt, investigating=False)
+        if problems:
+            self.log("REFUSED take-off: " + "; ".join(problems))
+            return False
+        self._command(mavlink.MAV_CMD_NAV_TAKEOFF, 0, 0, 0, 0, 0, 0, alt)
+        return True
+
+    # ---------- movement (always through the gate) ----------
+
+    def goto(self, north: float, east: float, alt: float, *, yaw_deg: float | None = None,
+             investigating: bool = False, people=()) -> bool:
+        problems = self.gate.check_target(north, east, alt, investigating=investigating, people=people)
+        if problems:
+            self.log(f"REFUSED move to ({north:.1f}, {east:.1f}, {alt:.1f} m): " + "; ".join(problems))
+            return False
+        mask = _IGNORE_VEL_ACC | _IGNORE_YAW_RATE
+        if yaw_deg is None:
+            mask |= _IGNORE_YAW
+        yaw = math.radians(yaw_deg or 0.0)
+        # LOCAL_NED: z is down, so altitude goes in negative.
+        self._send(lambda: self.m.mav.set_position_target_local_ned_send(
+            0, self.m.target_system, self.m.target_component, mavlink.MAV_FRAME_LOCAL_NED,
+            mask, north, east, -alt, 0, 0, 0, 0, 0, 0, yaw, 0))
+        return True
+
+    def turn(self, degrees: float, rate_dps: float) -> None:
+        """Turn on the spot, relative to the current heading, clockwise."""
+        self._command(mavlink.MAV_CMD_CONDITION_YAW, degrees, rate_dps, 1, 1)
+
+    def point_gimbal(self, pitch_deg: float) -> None:
+        # Clamp to what the camera can usefully do (the mount allows more).
+        pitch = max(-90.0, min(0.0, pitch_deg))
+        self._commanded_pitch = pitch
+        # Roll 0, yaw 0 = camera faces the drone's nose; the drone turns to aim.
+        self._command(mavlink.MAV_CMD_DO_MOUNT_CONTROL, pitch, 0, 0, 0, 0, 0,
+                      mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
+
+    def rtl(self) -> None:
+        """Return To Launch: the autopilot flies home and lands by itself,
+        so it completes even if this program dies right after."""
+        self.set_mode("RTL")
+
+    def land(self) -> None:
+        self.set_mode("LAND")
