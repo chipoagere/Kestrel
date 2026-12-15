@@ -1,8 +1,9 @@
 """
 Kestrel - detect.py
 Watch the drone's live camera with AI. When a person is confirmed,
-raise an alert with the time and the drone's GPS position, and log it.
+log the time and GPS position, and raise a flag so the patrol stops to watch.
 """
+import os
 import time
 import cv2
 from pymavlink import mavutil
@@ -15,12 +16,12 @@ PIPELINE = (
     "! video/x-raw,format=BGR ! appsink drop=true sync=false max-buffers=1"
 )
 
-CONFIDENCE = 0.6        # only trust detections the AI is at least 60% sure of
-CONFIRM_FRAMES = 5      # must see a person this many frames in a row
-PERSON = 0              # in YOLO's list, number 0 is "person"
+CONFIDENCE = 0.6
+CONFIRM_FRAMES = 5
+PERSON = 0
 LOG_FILE = "intrusions.log"
+FLAG = "intruder.flag"   # patrol.py watches for this file
 
-# Second connection to the drone (spare port), just to read its position
 drone = mavutil.mavlink_connection("tcp:127.0.0.1:5763")
 drone.wait_heartbeat()
 drone.mav.request_data_stream_send(
@@ -35,10 +36,13 @@ if not cap.isOpened():
     print("Couldn't open the camera stream - is streaming switched on?")
     raise SystemExit
 
+if os.path.exists(FLAG):
+    os.remove(FLAG)   # clear any leftover flag from a previous run
+
 print("Kestrel AI watching - press q in the video window to quit")
 streak = 0
 alerted = False
-lat = lon = alt = None   # latest known drone position
+lat = lon = alt = None
 
 
 def update_position():
@@ -48,22 +52,21 @@ def update_position():
         msg = drone.recv_match(type="GLOBAL_POSITION_INT", blocking=False)
         if msg is None:
             return
-        lat = msg.lat / 1e7          # arrives as degrees x 10,000,000
+        lat = msg.lat / 1e7
         lon = msg.lon / 1e7
-        alt = msg.relative_alt / 1000  # millimetres to metres
+        alt = msg.relative_alt / 1000
 
 
 def log_intrusion(count):
-    """Print and save an alert with the time and where the drone was."""
+    """Print and save an alert, and raise the flag for patrol.py."""
     stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    if lat is None:
-        where = "position unknown"
-    else:
-        where = f"lat {lat:.6f}, lon {lon:.6f}, alt {alt:.1f} m"
+    where = ("position unknown" if lat is None
+             else f"lat {lat:.6f}, lon {lon:.6f}, alt {alt:.1f} m")
     line = f"{stamp} | ALERT: {count} person(s) | {where}"
     print(line)
-    with open(LOG_FILE, "a") as f:   # "a" adds to the end, keeps old alerts
+    with open(LOG_FILE, "a") as f:
         f.write(line + "\n")
+    open(FLAG, "w").close()   # tell the patrol to stop and watch
 
 
 while True:
@@ -87,11 +90,15 @@ while True:
         alerted = True
     elif streak == 0 and alerted:
         print("Area clear")
+        if os.path.exists(FLAG):
+            os.remove(FLAG)   # let the patrol carry on
         alerted = False
 
     cv2.imshow("Kestrel AI", picture)
     if cv2.waitKey(1) & 0xFF == ord("q"):
         break
 
+if os.path.exists(FLAG):
+    os.remove(FLAG)
 cap.release()
 cv2.destroyAllWindows()
