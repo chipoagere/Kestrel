@@ -104,3 +104,29 @@ def test_missing_keys_take_defaults_and_assessment_merges(tmp_path):
 def test_save_refuses_invalid_config(tmp_path):
     with pytest.raises(c.ConfigError):
         c.save(c.Config(standoff_m=1), str(tmp_path / "x.yaml"))
+
+
+def test_typo_inside_section_rejected(tmp_path):
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump({"assessment": {"weights": {"runing": 5}}}))
+    with pytest.raises(c.ConfigError, match="assessment.weights.runing"):
+        c.load(str(path))
+
+
+def test_investigate_at_low_rejected():
+    assert any("investigate_at" in p for p in c.validate(c.Config(investigate_at="LOW")))
+
+
+def test_camera_must_look_down():
+    cam = c.default_camera()
+    cam["patrol_pitch_deg"] = 10
+    assert any("patrol_pitch_deg" in p for p in c.validate(c.Config(camera=cam)))
+
+
+def test_section_values_round_trip(tmp_path):
+    ppe = c.default_ppe()
+    ppe["model"] = "ppe.pt"
+    cfg = c.Config(ppe=ppe, investigate_at="HIGH")
+    path = str(tmp_path / "config.yaml")
+    c.save(cfg, path)
+    assert c.load(path) == cfg

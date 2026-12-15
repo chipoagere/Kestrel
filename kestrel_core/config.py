@@ -18,6 +18,7 @@ import yaml
 from . import geometry
 
 ZONE_KINDS = ("work_area", "restricted", "fence_buffer")
+LEVELS = ("LOW", "MEDIUM", "HIGH")
 
 # Hard safety floors. These come from the safety rules, not from preference,
 # so nothing (wizard or yaml) may go below them.
@@ -35,6 +36,7 @@ RANGES = {
     "geofence_margin_m": (2, 100, "m"),
     "observe_seconds": (5, 300, "s"),
     "lost_timeout_s": (2, 120, "s"),
+    "reinvestigate_after_s": (0, 3600, "s"),
 }
 
 _HOURS_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
@@ -43,8 +45,7 @@ _MIN_AREA_M2 = 1.0
 
 
 def default_assessment() -> dict:
-    """Suspicion rules. Phase 4 uses these; they live in config now so
-    the file format is settled and site managers can tune them without code.
+    """Suspicion rules, tunable by site managers without touching code.
     Positive weights raise suspicion, negative weights lower it."""
     return {
         "weights": {
@@ -53,6 +54,7 @@ def default_assessment() -> dict:
             "in_work_zone": -2,
             "in_restricted_zone": 3,
             "in_fence_buffer": 2,
+            "during_working_hours": -1,
             "outside_working_hours": 2,
             "at_night": 2,
             "loitering": 2,
@@ -63,8 +65,40 @@ def default_assessment() -> dict:
         "loiter_seconds": 60,
         "loiter_radius_m": 5,
         "running_speed_mps": 3.0,
+        "speed_window_s": 2.0,
+        # "Approaching" = got at least approach_min_m closer to the fence
+        # over approach_window_s while outside the perimeter.
+        "approach_window_s": 5.0,
+        "approach_min_m": 2.0,
         "night_hours": "19:00-05:00",
     }
+
+
+def default_camera() -> dict:
+    # Values from ardupilot_gazebo's gimbal_small_3d model (2.0 rad FOV).
+    return {"udp_port": 5600, "hfov_deg": 114.6, "patrol_pitch_deg": -20.0}
+
+
+def default_detection() -> dict:
+    return {"model": "yolo11n.pt", "confidence": 0.5, "confirm_frames": 5,
+            "tracker": "bytetrack.yaml"}
+
+
+def default_ppe() -> dict:
+    # Empty model = no PPE model yet: PPE is reported as "unknown" and neither
+    # adds nor removes suspicion. Class names cover common public PPE datasets.
+    return {"model": "", "confidence": 0.5,
+            "hard_hat_classes": ["hardhat", "helmet", "hard hat", "hard-hat"],
+            "vest_classes": ["vest", "safety vest", "hi-vis", "hi-vis vest", "reflective vest"]}
+
+
+# Nested settings sections and the function giving their defaults.
+SECTIONS = {
+    "assessment": default_assessment,
+    "camera": default_camera,
+    "detection": default_detection,
+    "ppe": default_ppe,
+}
 
 
 @dataclass
@@ -89,6 +123,13 @@ class Config:
     zones: list[Zone] = field(default_factory=list)
     observe_seconds: float = 20.0
     lost_timeout_s: float = 10.0
+    # Below here: not asked by the wizard; edit config.yaml to change.
+    investigate_at: str = "MEDIUM"          # lowest suspicion level worth a closer look
+    reinvestigate_after_s: float = 300.0    # don't re-check the same spot within this
+    connection: str = "tcp:127.0.0.1:5762"
+    camera: dict = field(default_factory=default_camera)
+    detection: dict = field(default_factory=default_detection)
+    ppe: dict = field(default_factory=default_ppe)
     assessment: dict = field(default_factory=default_assessment)
 
 
@@ -103,12 +144,24 @@ class ConfigError(ValueError):
 
 # ---------- small checks, also used by the wizard for instant feedback ----------
 
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def check_number(name: str, value) -> list[str]:
     low, high, unit = RANGES[name]
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+    if not _is_num(value):
         return [f"{name} must be a number"]
     if not low <= value <= high:
         return [f"{name} must be between {low} and {high} {unit} (got {value})"]
+    return []
+
+
+def _check_range(label: str, value, low, high) -> list[str]:
+    if not _is_num(value):
+        return [f"{label} must be a number"]
+    if not low <= value <= high:
+        return [f"{label} must be between {low} and {high} (got {value})"]
     return []
 
 
@@ -146,9 +199,7 @@ def check_polygon(label: str, points) -> list[str]:
     if not isinstance(points, list) or len(points) < 3:
         return [f"{label} needs at least 3 points"]
     for p in points:
-        if (not isinstance(p, (tuple, list)) or len(p) != 2
-                or not all(isinstance(v, (int, float)) and not isinstance(v, bool)
-                           and math.isfinite(v) for v in p)):
+        if not isinstance(p, (tuple, list)) or len(p) != 2 or not all(_is_num(v) for v in p):
             return [f"{label}: every point must be a (north, east) pair of numbers"]
     pts = [tuple(p) for p in points]
     for i, p in enumerate(pts):
@@ -163,29 +214,56 @@ def check_polygon(label: str, points) -> list[str]:
     return []
 
 
-def _check_assessment(a) -> list[str]:
-    if not isinstance(a, dict):
-        return ["assessment must be a mapping"]
+def _check_assessment(a: dict) -> list[str]:
     problems = []
-    weights = a.get("weights")
-    if not isinstance(weights, dict) or not weights:
-        problems.append("assessment.weights must be a non-empty mapping")
-    else:
-        for k, v in weights.items():
-            if isinstance(v, bool) or not isinstance(v, (int, float)):
-                problems.append(f"assessment.weights.{k} must be a number")
-    t = a.get("thresholds")
-    if (not isinstance(t, dict)
-            or not all(isinstance(t.get(k), (int, float)) for k in ("medium", "high"))):
+    for k, v in a["weights"].items():
+        if not _is_num(v):
+            problems.append(f"assessment.weights.{k} must be a number")
+    t = a["thresholds"]
+    if not (_is_num(t.get("medium")) and _is_num(t.get("high"))):
         problems.append("assessment.thresholds needs numeric 'medium' and 'high'")
     elif t["medium"] >= t["high"]:
         problems.append("assessment.thresholds: 'medium' must be below 'high'")
-    for k in ("loiter_seconds", "loiter_radius_m", "running_speed_mps"):
+    for k in ("loiter_seconds", "loiter_radius_m", "running_speed_mps",
+              "speed_window_s", "approach_window_s", "approach_min_m"):
         v = a.get(k)
-        if isinstance(v, bool) or not isinstance(v, (int, float)) or v <= 0:
+        if not _is_num(v) or v <= 0:
             problems.append(f"assessment.{k} must be a positive number")
     problems += check_hours("assessment.night_hours", a.get("night_hours"))
     return problems
+
+
+def _check_camera(cam: dict) -> list[str]:
+    p = _check_range("camera.udp_port", cam["udp_port"], 1, 65535)
+    p += _check_range("camera.hfov_deg", cam["hfov_deg"], 10, 170)
+    # Must look at least a little down, or ground positions can't be estimated.
+    p += _check_range("camera.patrol_pitch_deg", cam["patrol_pitch_deg"], -90, -5)
+    return p
+
+
+def _check_detection(d: dict) -> list[str]:
+    p = []
+    if not isinstance(d["model"], str) or not d["model"].strip():
+        p.append("detection.model must be a model file name")
+    p += _check_range("detection.confidence", d["confidence"], 0.05, 0.95)
+    if not isinstance(d["confirm_frames"], int) or isinstance(d["confirm_frames"], bool) \
+            or not 1 <= d["confirm_frames"] <= 30:
+        p.append("detection.confirm_frames must be a whole number from 1 to 30")
+    if not isinstance(d["tracker"], str) or not d["tracker"].endswith(".yaml"):
+        p.append("detection.tracker must be a tracker .yaml such as bytetrack.yaml")
+    return p
+
+
+def _check_ppe(d: dict) -> list[str]:
+    p = []
+    if not isinstance(d["model"], str):
+        p.append("ppe.model must be a file name, or empty for no PPE model")
+    p += _check_range("ppe.confidence", d["confidence"], 0.05, 0.95)
+    for k in ("hard_hat_classes", "vest_classes"):
+        v = d[k]
+        if not isinstance(v, list) or not v or not all(isinstance(s, str) for s in v):
+            p.append(f"ppe.{k} must be a list of class names")
+    return p
 
 
 # ---------- whole-config validation ----------
@@ -198,7 +276,7 @@ def validate(cfg: Config) -> list[str]:
 
     perimeter_problems = check_polygon("perimeter", cfg.perimeter)
     problems += perimeter_problems
-    if not perimeter_problems and not problems_with(cfg, "geofence_margin_m"):
+    if not perimeter_problems and not check_number("geofence_margin_m", cfg.geofence_margin_m):
         # Take-off happens at home (0, 0). If home were outside the geofence,
         # the drone would break its own fence the moment it left the ground.
         if not geometry.inside_with_margin((0.0, 0.0), cfg.perimeter, cfg.geofence_margin_m):
@@ -218,12 +296,34 @@ def validate(cfg: Config) -> list[str]:
             problems.append(f"{label}: kind must be one of {', '.join(ZONE_KINDS)}")
         problems += check_polygon(label, z.points)
 
-    problems += _check_assessment(cfg.assessment)
+    # LOW would mean "investigate everyone", which isn't what the drone is for.
+    if cfg.investigate_at not in ("MEDIUM", "HIGH"):
+        problems.append("investigate_at must be MEDIUM or HIGH")
+    if not isinstance(cfg.connection, str) or ":" not in cfg.connection:
+        problems.append("connection must look like tcp:127.0.0.1:5762")
+
+    for name, checker in (("assessment", _check_assessment), ("camera", _check_camera),
+                          ("detection", _check_detection), ("ppe", _check_ppe)):
+        problems += _section_shape(name, getattr(cfg, name)) or checker(getattr(cfg, name))
     return problems
 
 
-def problems_with(cfg: Config, name: str) -> list[str]:
-    return check_number(name, getattr(cfg, name))
+def _section_shape(name: str, value) -> list[str]:
+    """Same keys as the defaults, nothing missing, nothing extra (typos)."""
+    default = SECTIONS[name]()
+    if not isinstance(value, dict):
+        return [f"{name} must be a mapping"]
+    problems = []
+    for k, dv in default.items():
+        if k not in value:
+            problems.append(f"{name}.{k} is missing")
+        elif isinstance(dv, dict):
+            if not isinstance(value[k], dict):
+                problems.append(f"{name}.{k} must be a mapping")
+                continue
+            problems += [f"unknown setting '{name}.{k}.{x}'" for x in sorted(set(value[k]) - set(dv))]
+    problems += [f"unknown setting '{name}.{x}'" for x in sorted(set(value) - set(default))]
+    return problems
 
 
 def check(cfg: Config) -> Config:
@@ -250,6 +350,20 @@ def _points(raw) -> list:
     return [tuple(p) if isinstance(p, (list, tuple)) else p for p in raw]
 
 
+def _merge(default: dict, given) -> dict:
+    """Fill in keys missing from an older file, keep the site's own values,
+    and keep unknown keys so validation can report them as typos."""
+    if not isinstance(given, dict):
+        return given
+    merged = default
+    for k, v in given.items():
+        if isinstance(v, dict) and isinstance(merged.get(k), dict):
+            merged[k] = {**merged[k], **v}
+        else:
+            merged[k] = v
+    return merged
+
+
 def from_dict(data: dict) -> Config:
     """Build and validate a Config. Missing keys take defaults so older files
     keep working; unknown keys are rejected because they're usually typos
@@ -269,10 +383,11 @@ def from_dict(data: dict) -> Config:
             v = d[name]
             # YAML gives ints for "10"; store floats so maths later is uniform.
             setattr(cfg, name, float(v) if isinstance(v, int) and not isinstance(v, bool) else v)
+    for name in ("working_hours", "investigate_at", "connection"):
+        if name in d:
+            setattr(cfg, name, d[name])
     if "perimeter" in d:
         cfg.perimeter = _points(d["perimeter"])
-    if "working_hours" in d:
-        cfg.working_hours = d["working_hours"]
     if "zones" in d:
         if not isinstance(d["zones"], list):
             problems.append("zones must be a list")
@@ -284,18 +399,9 @@ def from_dict(data: dict) -> Config:
                     continue
                 cfg.zones.append(Zone(name=str(z.get("name", "")), kind=z.get("kind"),
                                       points=_points(z.get("points"))))
-    if "assessment" in d:
-        # Fill in rules missing from older files, but keep the site's own values.
-        merged = default_assessment()
-        if isinstance(d["assessment"], dict):
-            for k, v in d["assessment"].items():
-                if isinstance(v, dict) and isinstance(merged.get(k), dict):
-                    merged[k].update(v)
-                else:
-                    merged[k] = v
-            cfg.assessment = merged
-        else:
-            cfg.assessment = d["assessment"]
+    for name, default in SECTIONS.items():
+        if name in d:
+            setattr(cfg, name, _merge(default(), d[name]))
 
     problems += validate(cfg)
     if problems:
