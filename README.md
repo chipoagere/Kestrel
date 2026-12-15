@@ -27,8 +27,13 @@ default) and saves them to `config.yaml`. Next time it shows the saved
 settings and asks whether to **use**, **edit** or **start new**.
 Use `--config other.yaml` to keep settings for several sites.
 
-> Phase 1 status: `kestrel.py` only sets up the config. Until Phase 2 is
-> done, fly with the old `python3 patrol.py` + `python3 detect.py`.
+After the settings it asks `Take off and start the patrol?`. Then it patrols,
+scans, investigates suspicious people from a safe standoff, records evidence
+to `intrusions.log` and `snapshots/`, and returns home on low battery.
+Ctrl+C or `q` = return home. `--use-saved` skips the questions.
+
+Simulator test with people: see [docs/SIM_TEST.md](docs/SIM_TEST.md).
+Kestrel only observes, records and alerts; a human decides what happens next.
 
 ## Settings
 

@@ -44,6 +44,19 @@ _HOURS_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
 _MIN_AREA_M2 = 1.0
 
 
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def resolve_path(path: str) -> str:
+    """Relative model paths work from any folder: try the current folder,
+    then the Kestrel folder. (Otherwise ultralytics quietly downloads a fresh
+    copy of yolo11n.pt into whatever folder you started from.)"""
+    if not path or os.path.isabs(path) or os.path.exists(path):
+        return path
+    alt = os.path.join(REPO_DIR, path)
+    return alt if os.path.exists(alt) else path
+
+
 def default_assessment() -> dict:
     """Suspicion rules, tunable by site managers without touching code.
     Positive weights raise suspicion, negative weights lower it."""
@@ -52,14 +65,16 @@ def default_assessment() -> dict:
             "no_ppe": 2,
             "has_ppe": -2,
             "in_work_zone": -2,
-            "in_restricted_zone": 3,
+            # 4 on its own reaches MEDIUM even during working hours (-1):
+            # being in a restricted zone at all is worth a closer look.
+            "in_restricted_zone": 4,
             "in_fence_buffer": 2,
             "during_working_hours": -1,
             "outside_working_hours": 2,
             "at_night": 2,
             "loitering": 2,
             "running": 2,
-            "approaching_fence": 3,
+            "approaching_fence": 4,     # same reasoning as restricted
         },
         "thresholds": {"medium": 3, "high": 6},
         "loiter_seconds": 60,

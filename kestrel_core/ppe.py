@@ -21,6 +21,7 @@ from __future__ import annotations
 import os
 
 from .assessment import PPE
+from .config import resolve_path
 
 # Below this height a person is a few pixels of colour; any PPE answer
 # would be a guess, so we say "unknown".
@@ -54,7 +55,7 @@ class YoloPPE:
 
 
 def make_ppe_detector(ppe_cfg: dict, log=print):
-    path = ppe_cfg.get("model") or ""
+    path = resolve_path(ppe_cfg.get("model") or "")
     if not path:
         log("PPE: no model configured; PPE will be reported as unknown")
         return NoPPE()

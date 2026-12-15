@@ -22,6 +22,7 @@ import cv2
 
 from .alerts import draw_box
 from .assessment import PPE
+from .config import resolve_path
 from .ppe import make_ppe_detector
 from .targeting import CameraModel, pixel_to_ground
 
@@ -76,7 +77,7 @@ class Perception(threading.Thread):
             try:
                 if model is None:
                     from ultralytics import YOLO   # slow import; keep it off the startup path
-                    model = YOLO(self.cfg.detection["model"])
+                    model = YOLO(resolve_path(self.cfg.detection["model"]))
                     ppe = make_ppe_detector(self.cfg.ppe, self.log)
                 self._stream(model, ppe)
             except Exception as e:

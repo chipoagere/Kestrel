@@ -1,0 +1,60 @@
+# Kestrel settings. Written by the setup wizard; safe to edit by hand.
+# Positions are (north, east) metres from the take-off point.
+patrol_altitude_m: 10
+perimeter:
+- [-5.0, -5.0]
+- [40.0, -5.0]
+- [40.0, 40.0]
+- [-5.0, 40.0]
+battery_return_pct: 30.0
+scan_speed_dps: 30.0
+standoff_m: 15.0
+min_investigate_alt_m: 8.0
+geofence_margin_m: 10
+working_hours: 06:00-18:00
+zones:
+- name: pit
+  kind: work_area
+  points:
+  - [5.0, 0.0]
+  - [20.0, 0.0]
+  - [20.0, 15.0]
+  - [5.0, 15.0]
+- name: fuel store
+  kind: restricted
+  points:
+  - [25.0, 25.0]
+  - [38.0, 25.0]
+  - [38.0, 38.0]
+  - [25.0, 38.0]
+- name: north fence strip
+  kind: fence_buffer
+  points:
+  - [35.0, -5.0]
+  - [40.0, -5.0]
+  - [40.0, 40.0]
+  - [35.0, 40.0]
+observe_seconds: 20.0
+lost_timeout_s: 10.0
+investigate_at: MEDIUM
+reinvestigate_after_s: 300.0
+connection: tcp:127.0.0.1:5762
+camera: {udp_port: 5600, hfov_deg: 114.6, patrol_pitch_deg: -20.0}
+detection: {model: yolo11n.pt, confidence: 0.5, confirm_frames: 5, tracker: bytetrack.yaml}
+ppe:
+  model: ''
+  confidence: 0.5
+  hard_hat_classes: [hardhat, helmet, hard hat, hard-hat]
+  vest_classes: [vest, safety vest, hi-vis, hi-vis vest, reflective vest]
+assessment:
+  weights: {no_ppe: 2, has_ppe: -2, in_work_zone: -2, in_restricted_zone: 4, in_fence_buffer: 2,
+    during_working_hours: -1, outside_working_hours: 2, at_night: 2, loitering: 2,
+    running: 2, approaching_fence: 4}
+  thresholds: {medium: 3, high: 6}
+  loiter_seconds: 60
+  loiter_radius_m: 5
+  running_speed_mps: 3.0
+  speed_window_s: 2.0
+  approach_window_s: 5.0
+  approach_min_m: 2.0
+  night_hours: 19:00-05:00

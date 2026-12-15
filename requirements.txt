@@ -1,0 +1,13 @@
+# Kestrel runs in the ~/kestrel-ai venv (created with --system-site-packages).
+#
+# DO NOT add opencv-python here or pip install it: the venv must use Ubuntu's
+# apt OpenCV (python3-opencv), which has GStreamer for the camera stream.
+# ultralytics is also left out on purpose: installing it pulls opencv-python
+# back in. If you need to reinstall it, run
+#     pip install ultralytics && pip uninstall -y opencv-python
+#
+# Install the rest with:  pip install -r requirements.txt
+pymavlink==2.4.50
+lap==0.5.14        # needed by ultralytics' ByteTrack tracker
+pytest
+# Provided by apt / system site-packages: python3-opencv, python3-yaml, numpy

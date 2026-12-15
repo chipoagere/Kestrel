@@ -1,0 +1,128 @@
+# Testing Kestrel in the simulator
+
+The scenario: three people, each testing a different rule. The site is a
+45 m square with a work area, a restricted fuel store and a strip along the
+north fence. The layout is in `sim/kestrel_sim.yaml`, and the people
+positions are in `sim/people.py`.
+
+```
+ north
+   ^          walker (65,15) walks south to (43,15), just outside the fence
+   |               |
+ 40 +--------------v-----------------+   <- north fence (perimeter)
+   |  north fence strip (35..40)      |
+   |                    +----------+  |
+   |                    |fuel store|  |
+   |                    | intruder |  |   restricted zone
+   |                    |  (32,32) |  |
+   |  +--------+        +----------+  |
+   |  |  pit   |                      |
+   |  | worker |                      |   work area
+   |  | (12,8) |                      |
+ -5 +--+--------+---------------------+
+   -5   home (0,0)                    40  -> east
+```
+
+## 0. One-time setup
+
+1. Gazebo needs to find the person meshes. Your `~/models/person` model refers
+   to its meshes as `model://person_standing`, so give the folder that name too:
+
+   ```bash
+   ln -s ~/models/person ~/models/person_standing
+   export GZ_SIM_RESOURCE_PATH=$HOME/models:$GZ_SIM_RESOURCE_PATH
+   ```
+
+   Put the `export` in `~/.bashrc` so it's set in every terminal.
+
+2. Optional but recommended: make ArduPilot fly home by itself if Kestrel
+   dies. In the MAVProxy console run `param set FS_GCS_ENABLE 1`.
+   Kestrel sends a heartbeat every second, and this tells ArduPilot to RTL
+   if the heartbeats stop. While MAVProxy is also connected, its own heartbeat
+   keeps this from triggering, so it matters most on the real drone.
+
+## 1. Start everything (four terminals)
+
+```bash
+# T1: Gazebo, then switch the camera stream on
+gz sim -v4 -r iris_runway.sdf
+gz topic -t /world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/sensor/camera/image/enable_streaming -m gz.msgs.Boolean -p "data: 1"
+
+# T2: ArduPilot SITL (from ~/ardupilot)
+Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --model JSON --map --console
+
+# T3: people
+cd ~/kestrel && python3 sim/people.py spawn
+
+# T4: Kestrel
+cd ~/kestrel && source ~/kestrel-ai/bin/activate
+python kestrel.py --config sim/kestrel_sim.yaml
+```
+
+Kestrel shows the saved settings. Press Enter to use them, then type `y`
+to take off.
+
+When the drone has done one lap, start the walker in T3:
+
+```bash
+python3 sim/people.py walk            # 1.2 m/s walk
+python3 sim/people.py walk --speed 4  # or: running
+```
+
+`python3 sim/people.py clear` removes everyone again.
+
+## 2. What you should see
+
+Scores use the default weights in the config file. "Day" means inside
+working hours (06:00-18:00); "night" means 19:00-05:00. PPE is "unknown"
+(+0) until you add a PPE model.
+
+| Person | Day score | Day result | Night score | Night result |
+|---|---|---|---|---|
+| **worker** in pit | −2 work area −1 hours = **−3** | LOW: logged once, **not investigated** | −2 +2 outside hours +2 night = **2** | LOW |
+| worker after standing still 60 s | +2 loitering = **−1** | LOW | **4** | MEDIUM: alert + investigate |
+| **intruder** in fuel store | +4 restricted −1 hours = **3** | **MEDIUM**: alert, investigate, observe | 4 +2 +2 = **8** | **HIGH** |
+| intruder after 60 s | +2 loitering = **5** | MEDIUM | **10** | HIGH |
+| **walker** approaching fence | +4 approaching −1 = **3** | **MEDIUM**: alert, investigate | 4 +2 +2 = **8** | **HIGH** |
+| walker running (`--speed 4`) | +2 running = **5** | MEDIUM | **10** | HIGH |
+
+For each investigated person, the console and `intrusions.log` should show
+this sequence:
+
+1. `ALERT MEDIUM | person #N | approx … m N, … m E of home (lat …, lon …) | +4 inside restricted zone 'fuel store'; … | snapshot snapshots/… | For human review …`
+2. `STATE PATROL -> INVESTIGATE` then `investigating person #N: MEDIUM (score 3): …`
+3. The drone climbs or descends to at least 10 m (the larger of the patrol
+   altitude and the minimum investigate altitude), stops about **17 m** short
+   of the person (15 m standoff + 2 m buffer), and turns to face them. The
+   gimbal tilts down at them.
+4. `STATE INVESTIGATE -> OBSERVE`: a second alert with a snapshot, and a
+   video clip records to `snapshots/…_personN.mp4` for 20 s.
+5. `STATE OBSERVE -> RESUME`, `evidence clip saved: …`, then it flies back to
+   where it left the route and carries on (`RESUME -> PATROL`).
+6. It won't investigate the same spot again for 5 minutes (`reinvestigate_after_s`).
+
+## 3. Safety checks to try
+
+| Do this | Expect |
+|---|---|
+| During an investigation, in MAVProxy: `param set BATT_CAPACITY 300` (the charge already used becomes a bigger share, so the % drops; use a smaller number if it's still above the limit) | `WARNING | returning home: battery at …%` and `STATE … -> RETURN_HOME`, even mid-observe |
+| Move the intruder to 5 m from the drone's watch point (edit `PEOPLE` in `sim/people.py`, or use `gz service … set_pose`) | The drone backs away to keep 17 m. Any target closer than 15 m shows `REFUSED move …` |
+| `python3 sim/people.py clear` while it's observing | After 10 s: `lost sight of person #N …; resuming patrol` |
+| Stop the camera while patrolling: `gz topic -t /world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/sensor/camera/image/enable_streaming -m gz.msgs.Boolean -p "data: 0"` | `camera/AI not responding; patrolling without detection`. The drone keeps flying its route |
+| In MAVProxy: `mode loiter` | `Kestrel stops sending commands (MANUAL)`. Switching back with `mode guided` resumes the patrol |
+| Ctrl+C (or `q` in the video window) | `stop requested: returning home`. The drone RTLs and the program waits for landing |
+
+## 4. Known limits (approximate by design)
+
+- **Detection range.** The stock camera has a very wide 115° lens at 640×480,
+  so a person 25 m away is only about 15 px tall and YOLO-nano often misses
+  them. Expect reliable detection within about 15 m. For more range,
+  set `<horizontal_fov>` to `1.0` in `gimbal_small_3d/model.sdf` and
+  `camera: hfov_deg: 57.3` in the config.
+- **Ground positions** assume flat ground and a level, stabilised camera.
+  Expect a few metres of error, more when the person is far away or the drone
+  is turning. Zones should be comfortably bigger than that.
+- **The standoff applies to people the drone is tracking.** Kestrel never picks
+  a watch point or waypoint within 15 m of anyone it currently sees. It can't
+  avoid someone it hasn't detected yet, and the patrol route itself may pass
+  over workers.

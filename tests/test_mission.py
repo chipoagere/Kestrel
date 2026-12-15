@@ -160,7 +160,7 @@ def test_suspicious_person_full_cycle(rig):
     rig.flight.tel.north, rig.flight.tel.east = 30, 50   # partway along the route
     see(rig, {7: (75, 75)})                              # in the restricted zone, no PPE
     assert rig.mission.state == State.INVESTIGATE
-    # +3 restricted, +2 no PPE, -1 working hours = 4 = MEDIUM
+    # +4 restricted, +2 no PPE, -1 working hours = 5 = MEDIUM
     assert "ALERT MEDIUM" in rig.text() and "restricted zone 'store'" in rig.text()
 
     goto = rig.flight.gotos()[-1]

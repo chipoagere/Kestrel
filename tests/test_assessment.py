@@ -41,8 +41,8 @@ def test_restricted_zone_at_night_without_ppe_is_high():
     assert a.level == "HIGH"
     for word in ("restricted zone 'explosives store'", "no hard hat", "outside working hours", "night"):
         assert weight_of(a, word), word
-    # 3 restricted + 2 no PPE + 2 outside hours + 2 night
-    assert a.score == 9
+    # 4 restricted + 2 no PPE + 2 outside hours + 2 night
+    assert a.score == 10
 
 
 def test_ppe_unknown_is_neutral_and_says_why():
