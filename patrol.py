@@ -12,6 +12,7 @@ SIDE = 20            # metres - size of the square patrol
 TOLERANCE = 1.0      # metres - "close enough" to count a corner as reached
 BATTERY_LIMIT = 30   # percent - leave enough charge to get home safely
 SCAN_SPEED = 30      # degrees per second - slow, so a camera can see clearly
+PERIMETER = [(30, 0), (40,25), (15,45), (45, 18), (0, 0)] #Fence
 
 drone = mavutil.mavlink_connection("tcp:127.0.0.1:5762")
 drone.wait_heartbeat()
@@ -95,6 +96,6 @@ def fly_to(north, east):
 lap = 1
 while True:
     print(f"--- Lap {lap} ---")
-    for corner in [(SIDE, 0), (SIDE, SIDE), (0, SIDE), (0, 0)]:
+    for corner in PERIMETER:
         fly_to(*corner)
     lap += 1
