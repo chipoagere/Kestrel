@@ -1,0 +1,330 @@
+"""
+State machine tests with a fake drone, a fake clock and fake detections.
+The fake drone uses the real SafetyGate, so these also prove that the
+mission can't get an unsafe command past it.
+"""
+import copy
+import math
+
+import pytest
+
+from kestrel_core.alerts import Alerts
+from kestrel_core.assessment import PPE, Assessor
+from kestrel_core.config import Config, Zone
+from kestrel_core.flight import Telemetry
+from kestrel_core.mission import Mission, State
+from kestrel_core.perception import Detection, FrameReport
+from kestrel_core.safety import SafetyGate
+
+# Starts away from home so the drone isn't already at waypoint 1 after take-off.
+PERIMETER = [(100, 0), (100, 100), (0, 100), (0, 0)]
+RESTRICTED = Zone("store", "restricted", [(60, 60), (90, 60), (90, 90), (60, 90)])
+WORK = Zone("pit", "work_area", [(10, 10), (40, 10), (40, 40), (10, 40)])
+NOON = 12 * 60
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def __call__(self):
+        return self.t
+
+
+class FakeFlight:
+    """Teleports to targets on arrive(); records every command."""
+
+    def __init__(self, cfg, clock):
+        self.gate = SafetyGate(cfg)
+        self.clock = clock
+        self.tel = Telemetry(armed=True, mode="GUIDED", battery_pct=90, lat=-20.0, lon=30.0)
+        self.target = None
+        self.cmds = []
+        self.live = True   # set False to simulate telemetry stopping
+
+    def telemetry(self):
+        if self.live:
+            self.tel.t_position = self.tel.t_battery = self.clock()
+        return copy.copy(self.tel)
+
+    def takeoff(self, alt):
+        self.cmds.append(("takeoff", alt))
+        self.target = (0, 0, alt)
+        return True
+
+    def goto(self, n, e, alt, *, yaw_deg=None, investigating=False, people=()):
+        if self.gate.check_target(n, e, alt, investigating=investigating, people=people):
+            self.cmds.append(("refused", n, e, alt))
+            return False
+        self.cmds.append(("goto", n, e, alt, investigating, tuple(people)))
+        self.target = (n, e, alt)
+        return True
+
+    def turn(self, deg, rate):
+        self.cmds.append(("turn", deg))
+
+    def point_gimbal(self, pitch):
+        self.cmds.append(("gimbal", pitch))
+
+    def rtl(self):
+        self.cmds.append(("rtl",))
+        self.tel.mode = "RTL"
+
+    def land(self):
+        self.cmds.append(("land",))
+
+    def arrive(self):
+        self.tel.north, self.tel.east, self.tel.alt = self.target
+
+    def gotos(self):
+        return [c for c in self.cmds if c[0] == "goto"]
+
+
+class Rig:
+    def __init__(self, tmp_path, **cfg_kw):
+        cfg_kw.setdefault("perimeter", PERIMETER)
+        cfg_kw.setdefault("zones", [RESTRICTED, WORK])
+        self.cfg = Config(**cfg_kw)
+        self.clock = Clock()
+        self.flight = FakeFlight(self.cfg, self.clock)
+        self.out = []
+        self.alerts = Alerts(str(tmp_path / "intrusions.log"), str(tmp_path / "snaps"), self.out.append)
+        self.ai_ok = True
+        self.mission = Mission(self.cfg, self.flight, Assessor(self.cfg), self.alerts,
+                               perception_ok=lambda now: self.ai_ok, clock=self.clock,
+                               minute_of_day=lambda: NOON)
+
+    def tick(self, dt=0.1, people=None):
+        """Advance time; people = {track_id: (north, east)} seen this frame."""
+        self.clock.t += dt
+        reports = []
+        if people is not None:
+            dets = [Detection(tid, (0, 0, 10, 20), 0.9, pos, PPE(False, False))
+                    for tid, pos in people.items()]
+            reports.append(FrameReport(self.clock.t, dets, None))
+        return self.mission.tick(reports)
+
+    def airborne(self):
+        self.mission.start()
+        self.flight.arrive()
+        assert self.tick() == State.PATROL
+
+    def text(self):
+        return "\n".join(self.out)
+
+
+@pytest.fixture
+def rig(tmp_path):
+    return Rig(tmp_path)
+
+
+def test_takeoff_then_patrol_to_first_corner(rig):
+    rig.mission.start()
+    assert rig.tick() == State.TAKEOFF          # still on the ground
+    rig.flight.arrive()
+    assert rig.tick() == State.PATROL
+    assert rig.flight.gotos()[-1][1:4] == (100, 0, 10)
+
+
+def test_scan_turns_four_times_without_blocking_then_next_corner(rig):
+    rig.airborne()
+    rig.flight.arrive()
+    assert rig.tick() == State.SCAN
+    turns = 0
+    for _ in range(200):                         # 20 s of ticks
+        rig.tick()
+        turns = sum(1 for c in rig.flight.cmds if c[0] == "turn")
+        if rig.mission.state == State.PATROL:
+            break
+    assert turns == 4
+    assert rig.flight.gotos()[-1][1:3] == (100, 100)
+
+
+def test_battery_low_mid_scan_returns_home(rig):
+    rig.airborne()
+    rig.flight.arrive()
+    rig.tick()
+    assert rig.mission.state == State.SCAN
+    rig.flight.tel.battery_pct = 29
+    assert rig.tick() == State.RETURN_HOME
+    assert ("rtl",) in rig.flight.cmds
+
+
+def see(rig, people, frames=6, dt=0.2):
+    for _ in range(frames):
+        rig.tick(dt, people)
+
+
+def test_suspicious_person_full_cycle(rig):
+    rig.airborne()
+    rig.flight.tel.north, rig.flight.tel.east = 30, 50   # partway along the route
+    see(rig, {7: (75, 75)})                              # in the restricted zone, no PPE
+    assert rig.mission.state == State.INVESTIGATE
+    # +3 restricted, +2 no PPE, -1 working hours = 4 = MEDIUM
+    assert "ALERT MEDIUM" in rig.text() and "restricted zone 'store'" in rig.text()
+
+    goto = rig.flight.gotos()[-1]
+    assert goto[4] is True                               # investigating flag
+    assert math.dist(goto[1:3], (75, 75)) >= rig.cfg.standoff_m
+    assert goto[3] >= rig.cfg.min_investigate_alt_m
+
+    rig.flight.arrive()
+    rig.tick(0.2, {7: (75, 75)})
+    assert rig.mission.state == State.OBSERVE
+    gimbal = [c for c in rig.flight.cmds if c[0] == "gimbal"][-1][1]
+    assert gimbal < 0                                    # looking down at them
+
+    t_end = rig.clock.t + rig.cfg.observe_seconds
+    while rig.clock.t < t_end + 0.5:
+        rig.tick(0.5, {7: (75, 75)})
+    assert rig.mission.state == State.RESUME
+    assert rig.flight.gotos()[-1][1:4] == (30, 50, rig.cfg.patrol_altitude_m)
+
+    rig.flight.arrive()
+    rig.tick()
+    assert rig.mission.state == State.PATROL
+    assert rig.flight.gotos()[-1][1:3] == (100, 0)       # same corner as before
+
+
+def test_same_person_not_investigated_again_straight_away(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    rig.mission._enter(State.RESUME)
+    rig.flight.arrive()
+    rig.tick()
+    assert rig.mission.state == State.PATROL
+    see(rig, {7: (75, 75)})
+    assert rig.mission.state == State.PATROL
+    see(rig, {8: (76, 75)})                              # new ID, same place
+    assert rig.mission.state == State.PATROL
+
+
+def test_worker_in_work_zone_is_not_investigated(rig):
+    rig.airborne()
+    for _ in range(6):
+        rig.clock.t += 0.2
+        det = Detection(3, (0, 0, 10, 20), 0.9, (20, 20), PPE(True, True))
+        rig.mission.tick([FrameReport(rig.clock.t, [det], None)])
+    assert rig.mission.state == State.PATROL
+    assert "person #3 seen: LOW" in rig.text()
+    assert "ALERT" not in rig.text()
+
+
+def test_gives_up_when_person_lost(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    assert rig.mission.state == State.INVESTIGATE
+    for _ in range(int(rig.cfg.lost_timeout_s / 0.5) + 2):
+        rig.tick(0.5)                                    # nobody in view
+    assert rig.mission.state in (State.RESUME, State.PATROL)
+    assert "lost sight of person #7" in rig.text()
+
+
+def test_person_walking_at_drone_keeps_standoff(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    rig.flight.arrive()
+    rig.tick(0.2, {7: (75, 75)})
+    assert rig.mission.state == State.OBSERVE
+    drone = (rig.flight.tel.north, rig.flight.tel.east)
+    # They walk straight at the drone, 1 m per step.
+    pos = (75.0, 75.0)
+    for _ in range(12):
+        d = math.dist(pos, drone)
+        pos = (pos[0] + (drone[0] - pos[0]) / d, pos[1] + (drone[1] - pos[1]) / d)
+        rig.tick(0.5, {7: pos})
+        rig.flight.arrive()
+        drone = (rig.flight.tel.north, rig.flight.tel.east)
+        assert math.dist(drone, pos) >= rig.cfg.standoff_m - 1.0   # at most one step of lag
+    for g in rig.flight.gotos():
+        if g[4]:
+            assert all(math.dist(g[1:3], p) >= rig.cfg.standoff_m for p in g[5])
+
+
+def test_ai_dies_during_patrol_keeps_patrolling(rig):
+    rig.airborne()
+    rig.ai_ok = False
+    rig.clock.t += 40                                    # past start-up grace
+    rig.tick()
+    assert rig.mission.state == State.PATROL
+    rig.flight.arrive()
+    rig.tick()
+    assert rig.mission.state == State.SCAN               # still doing its rounds
+    assert "patrolling without detection" in rig.text()
+
+
+def test_ai_dies_during_investigation_resumes_patrol(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    rig.ai_ok = False
+    assert rig.tick() == State.RESUME
+
+
+def test_geofence_breach_returns_home(rig):
+    rig.airborne()
+    rig.flight.tel.north = 150                           # blown 50 m outside
+    assert rig.tick() == State.RETURN_HOME
+
+
+def test_telemetry_loss_returns_home(rig):
+    rig.airborne()
+    rig.flight.live = False
+    for _ in range(60):
+        rig.tick()
+    assert rig.mission.state == State.RETURN_HOME
+
+
+def test_battery_overrides_investigation(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    rig.flight.arrive()
+    rig.tick(0.2, {7: (75, 75)})
+    assert rig.mission.state == State.OBSERVE
+    rig.flight.tel.battery_pct = 20
+    assert rig.tick(0.2, {7: (75, 75)}) == State.RETURN_HOME
+    see(rig, {9: (70, 70)})                              # nothing pulls it back
+    assert rig.mission.state == State.RETURN_HOME
+    rig.flight.tel.armed = False
+    rig.tick(3)
+    assert rig.mission.state == State.LANDED
+
+
+def test_rtl_not_accepted_falls_back_to_land(rig):
+    rig.airborne()
+    rig.flight.rtl = lambda: rig.flight.cmds.append(("rtl",))   # mode never changes
+    rig.flight.tel.battery_pct = 10
+    for _ in range(150):
+        rig.tick()
+    assert ("land",) in rig.flight.cmds
+
+
+def test_operator_mode_change_hands_over(rig):
+    rig.airborne()
+    rig.flight.tel.mode = "LOITER"
+    for _ in range(30):
+        rig.tick()
+    assert rig.mission.state == State.MANUAL
+    n = len(rig.flight.cmds)
+    see(rig, {7: (75, 75)})
+    assert len(rig.flight.cmds) == n                     # no commands while a human flies
+    rig.flight.tel.mode = "GUIDED"
+    assert rig.tick() == State.RESUME
+
+
+def test_no_safe_watch_point_resumes(tmp_path):
+    # Person just outside a tiny site: every watch point is out of the fence.
+    r = Rig(tmp_path, perimeter=[(0, 0), (12, 0), (12, 12), (0, 12)], geofence_margin_m=2, zones=[])
+    r.cfg.assessment["weights"]["no_ppe"] = 5                 # make them MEDIUM
+    r.airborne()
+    see(r, {7: (40, 40)})
+    assert r.mission.state in (State.RESUME, State.PATROL)
+    assert "no safe place to watch" in r.text()
+
+
+def test_alert_lines_are_logged_with_human_note(rig, tmp_path):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    log = (tmp_path / "intrusions.log").read_text()
+    assert "ALERT MEDIUM | person #7" in log
+    assert "For human review" in log
+    assert "lat " in log
