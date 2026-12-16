@@ -1,45 +1,27 @@
 # Kestrel settings. Written by the setup wizard; safe to edit by hand.
 # Positions are (north, east) metres from the take-off point.
-patrol_altitude_m: 10
+patrol_altitude_m: 10.0
 perimeter:
-- [-5.0, -5.0]
-- [40.0, -5.0]
-- [40.0, 40.0]
-- [-5.0, 40.0]
+- [12.0, 18.0]
+- [22.0, 32.0]
+- [32.0, 22.0]
+- [32.0, 8.0]
+- [22.0, 0.0]
+- [0.0, 0.0]
 battery_return_pct: 30.0
 scan_speed_dps: 30.0
 standoff_m: 15.0
 min_investigate_alt_m: 8.0
-geofence_margin_m: 10
+geofence_margin_m: 10.0
 working_hours: 06:00-18:00
-zones:
-- name: pit
-  kind: work_area
-  points:
-  - [5.0, 0.0]
-  - [20.0, 0.0]
-  - [20.0, 15.0]
-  - [5.0, 15.0]
-- name: fuel store
-  kind: restricted
-  points:
-  - [25.0, 25.0]
-  - [38.0, 25.0]
-  - [38.0, 38.0]
-  - [25.0, 38.0]
-- name: north fence strip
-  kind: fence_buffer
-  points:
-  - [35.0, -5.0]
-  - [40.0, -5.0]
-  - [40.0, 40.0]
-  - [35.0, 40.0]
+zones: []
 observe_seconds: 20.0
 lost_timeout_s: 10.0
 investigate_at: MEDIUM
 reinvestigate_after_s: 300.0
+gimbal_pitch_deg: -45.0
 connection: tcp:127.0.0.1:5762
-camera: {udp_port: 5600, hfov_deg: 114.6, patrol_pitch_deg: -20.0}
+camera: {udp_port: 5600, hfov_deg: 114.6}
 detection: {model: yolo11n.pt, confidence: 0.5, confirm_frames: 5, tracker: bytetrack.yaml}
 ppe:
   model: ''

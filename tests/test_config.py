@@ -118,9 +118,18 @@ def test_investigate_at_low_rejected():
 
 
 def test_camera_must_look_down():
-    cam = c.default_camera()
-    cam["patrol_pitch_deg"] = 10
-    assert any("patrol_pitch_deg" in p for p in c.validate(c.Config(camera=cam)))
+    assert any("gimbal_pitch_deg" in p for p in c.validate(c.Config(gimbal_pitch_deg=10)))
+
+
+def test_gimbal_pitch_defaults_to_45_down():
+    assert c.Config().gimbal_pitch_deg == -45.0
+    assert c.from_dict({}).gimbal_pitch_deg == -45.0
+
+
+def test_old_patrol_pitch_key_still_loads():
+    cfg = c.from_dict({"camera": {"udp_port": 5600, "hfov_deg": 114.6, "patrol_pitch_deg": -30}})
+    assert cfg.gimbal_pitch_deg == -30.0
+    assert "patrol_pitch_deg" not in cfg.camera
 
 
 def test_section_values_round_trip(tmp_path):

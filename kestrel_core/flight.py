@@ -41,7 +41,10 @@ class Telemetry:
     battery_pct: float | None = None
     armed: bool = False
     mode: str = ""
-    gimbal_pitch_deg: float = 0.0          # best known camera pitch
+    # Camera pitch relative to the horizon (0 level, -90 straight down), or
+    # None when the gimbal refused our command and isn't reporting an angle,
+    # so nobody estimates ground positions from a pitch it isn't at.
+    gimbal_pitch_deg: float | None = 0.0
     t_position: float = 0.0                # monotonic time of last update
     t_battery: float = 0.0
     t_heartbeat: float = 0.0
@@ -65,7 +68,11 @@ class Flight:
         self._stop = threading.Event()
         self._reader: threading.Thread | None = None
         self._commanded_pitch = 0.0
-        self._measured_pitch: tuple[float, float] | None = None  # (pitch, time)
+        self._gimbal_ok = True            # False once the autopilot rejects a pitch command
+        self._gimbal_legacy = False       # autopilot lacks the gimbal-manager command
+        self._gimbal_warned = False
+        self._measured_pitch: tuple[float, float] | None = None  # (pitch vs horizon, time)
+        self._vehicle_pitch_deg = 0.0
 
     # ---------- connection and telemetry ----------
 
@@ -95,12 +102,16 @@ class Flight:
     def telemetry(self) -> Telemetry:
         with self._tel_lock:
             t = copy.copy(self._tel)
-        # Prefer what the gimbal reports; fall back to what we asked for
-        # (servo gimbals in SITL may not report their angle at all).
-        if self._measured_pitch and time.monotonic() - self._measured_pitch[1] < 1.0:
-            t.gimbal_pitch_deg = self._measured_pitch[0]
-        else:
+        # Prefer what the gimbal reports; fall back to what we asked for, but
+        # only if the autopilot accepted it (with no mount configured it
+        # refuses, and the camera stays wherever it was).
+        measured = self._measured_pitch
+        if measured and time.monotonic() - measured[1] < 1.0:
+            t.gimbal_pitch_deg = measured[0]
+        elif self._gimbal_ok:
             t.gimbal_pitch_deg = self._commanded_pitch
+        else:
+            t.gimbal_pitch_deg = None
         return t
 
     def _read_loop(self) -> None:
@@ -140,6 +151,7 @@ class Flight:
                 t.lat, t.lon = msg.lat / 1e7, msg.lon / 1e7
             elif kind == "ATTITUDE":
                 t.heading_deg = math.degrees(msg.yaw) % 360
+                self._vehicle_pitch_deg = math.degrees(msg.pitch)
             elif kind == "SYS_STATUS":
                 if msg.battery_remaining != -1:
                     t.battery_pct = msg.battery_remaining
@@ -153,14 +165,42 @@ class Flight:
                 if msg.severity <= mavlink.MAV_SEVERITY_WARNING:
                     self.log(f"Autopilot: {msg.text}")
         # Outside the telemetry lock: these only touch their own fields.
+        # ArduPilot's servo mount (the SITL iris_with_gimbal) reports the
+        # angle it drives the servo to, relative to the drone's body, and
+        # stabilises by subtracting the drone's own tilt. Adding the drone's
+        # pitch back gives the camera's pitch against the horizon, which is
+        # what ground estimates need. (Gimbal yaw is held at 0, nose-forward.)
         if kind == "MOUNT_STATUS":
-            self._measured_pitch = (msg.pointing_a / 100, now)
+            self._measured_pitch = (msg.pointing_a / 100 + self._vehicle_pitch_deg, now)
         elif kind == "GIMBAL_DEVICE_ATTITUDE_STATUS":
             w, x, y, z = msg.q
             if not any(math.isnan(v) for v in msg.q):
                 # Quaternion -> pitch (standard aerospace formula).
                 s = max(-1.0, min(1.0, 2 * (w * y - z * x)))
-                self._measured_pitch = (math.degrees(math.asin(s)), now)
+                self._measured_pitch = (math.degrees(math.asin(s)) + self._vehicle_pitch_deg, now)
+        elif kind == "COMMAND_ACK" and msg.command in (
+                mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, mavlink.MAV_CMD_DO_MOUNT_CONTROL):
+            self._gimbal_ack(msg.command, msg.result)
+
+    def _gimbal_ack(self, command: int, result: int) -> None:
+        if result == mavlink.MAV_RESULT_ACCEPTED:
+            if not self._gimbal_ok:
+                self.log("Gimbal is accepting pitch commands again")
+            self._gimbal_ok = True
+            return
+        if command == mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW \
+                and result == mavlink.MAV_RESULT_UNSUPPORTED and not self._gimbal_legacy:
+            # Older ArduPilot (before 4.3): use the original mount command.
+            self._gimbal_legacy = True
+            self.point_gimbal(self._commanded_pitch)
+            return
+        self._gimbal_ok = False
+        if not self._gimbal_warned:
+            self._gimbal_warned = True
+            self.log(f"WARNING: autopilot refused the gimbal pitch command (result {result}). "
+                     "Is a mount configured (MNT1_TYPE)? In SITL, start ArduPilot with "
+                     "ardupilot_gazebo's config/gazebo-iris-gimbal.parm. Ground positions "
+                     "are skipped until the gimbal reports its angle.")
 
     def _send(self, fn) -> None:
         with self._send_lock:
@@ -243,12 +283,21 @@ class Flight:
         self._command(mavlink.MAV_CMD_CONDITION_YAW, degrees, rate_dps, 1, 1)
 
     def point_gimbal(self, pitch_deg: float) -> None:
+        """Tilt the camera: 0 = horizon, -90 = straight down. Yaw stays 0
+        (camera faces the drone's nose; the drone turns to aim)."""
         # Clamp to what the camera can usefully do (the mount allows more).
         pitch = max(-90.0, min(0.0, pitch_deg))
         self._commanded_pitch = pitch
-        # Roll 0, yaw 0 = camera faces the drone's nose; the drone turns to aim.
-        self._command(mavlink.MAV_CMD_DO_MOUNT_CONTROL, pitch, 0, 0, 0, 0, 0,
-                      mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
+        if self._gimbal_legacy:
+            self._command(mavlink.MAV_CMD_DO_MOUNT_CONTROL, pitch, 0, 0, 0, 0, 0,
+                          mavlink.MAV_MOUNT_MODE_MAVLINK_TARGETING)
+        else:
+            # Pitch, yaw (body frame: flags 0, no yaw lock), no rates,
+            # gimbal device 0 = the primary mount. Also switches the mount to
+            # MAVLink targeting, so the RC sticks don't override it.
+            nan = float("nan")
+            self._command(mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW,
+                          pitch, 0, nan, nan, 0, 0, 0)
 
     def rtl(self) -> None:
         """Return To Launch: the autopilot flies home and lands by itself,

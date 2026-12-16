@@ -64,6 +64,7 @@ class Perception(threading.Thread):
         self._stop = threading.Event()
         self.last_frame_time = 0.0
         self.latest_frame = None         # for the on-screen window
+        self.latest_report = None        # frame + its detections, kept together for the window
 
     def stop(self) -> None:
         self._stop.set()
@@ -110,6 +111,7 @@ class Perception(threading.Thread):
                 report = self._process(model, ppe, frame, pose, cam, now)
                 self.last_frame_time = now
                 self.latest_frame = report.frame
+                self.latest_report = report
                 self._publish(report)
         finally:
             cap.release()
@@ -125,8 +127,11 @@ class Perception(threading.Thread):
             for box, tid, conf in zip(boxes.xyxy.tolist(), boxes.id.int().tolist(), boxes.conf.tolist()):
                 x1, y1, x2, y2 = box
                 # Feet = bottom-centre of the box: the only part touching the ground.
-                ground = pixel_to_ground((x1 + x2) / 2, y2, cam, (pose.north, pose.east),
-                                         pose.alt, pose.heading_deg, pose.gimbal_pitch_deg)
+                # pose.gimbal_pitch_deg is the camera's pitch at frame time
+                # (reported by the gimbal when it can); None = unknown.
+                ground = None if pose.gimbal_pitch_deg is None else pixel_to_ground(
+                    (x1 + x2) / 2, y2, cam, (pose.north, pose.east),
+                    pose.alt, pose.heading_deg, pose.gimbal_pitch_deg)
                 crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
                 detections.append(Detection(tid, (x1, y1, x2, y2), conf, ground, ppe.detect(crop)))
                 draw_box(shown, box, f"#{tid}", "")

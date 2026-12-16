@@ -49,7 +49,8 @@ gz sim -v4 -r iris_runway.sdf
 gz topic -t /world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/sensor/camera/image/enable_streaming -m gz.msgs.Boolean -p "data: 1"
 
 # T2: ArduPilot SITL (from ~/ardupilot)
-Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --model JSON --map --console
+Tools/autotest/sim_vehicle.py -v ArduCopter -f gazebo-iris --model JSON \
+  --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console
 
 # T3: people
 cd ~/kestrel && python3 sim/people.py spawn

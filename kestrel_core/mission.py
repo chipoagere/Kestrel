@@ -75,7 +75,7 @@ class Mission:
         self.clock = clock
         self.minute_of_day = minute_of_day
         self.inv_alt = max(cfg.patrol_altitude_m, cfg.min_investigate_alt_m)
-        self.patrol_pitch = cfg.camera["patrol_pitch_deg"]
+        self.patrol_pitch = cfg.gimbal_pitch_deg
 
         self.state: State | None = None
         self.tracks: dict[int, TrackHistory] = {}
@@ -285,6 +285,9 @@ class Mission:
                              f"{tel.battery_pct}%; scanning")
             self._enter(State.SCAN)
         elif now - self._last_send > RESEND_S:
+            # Re-aim too: a lost or early (mount not ready) gimbal command
+            # would otherwise leave the camera wherever it was.
+            self.flight.point_gimbal(self.patrol_pitch)
             self._send_waypoint()
 
     def _on_scan(self) -> None:

@@ -328,3 +328,35 @@ def test_alert_lines_are_logged_with_human_note(rig, tmp_path):
     assert "ALERT MEDIUM | person #7" in log
     assert "For human review" in log
     assert "lat " in log
+
+
+def last_gimbal(rig):
+    return [c for c in rig.flight.cmds if c[0] == "gimbal"][-1][1]
+
+
+def test_gimbal_set_to_config_pitch_after_takeoff(tmp_path):
+    rig = Rig(tmp_path, gimbal_pitch_deg=-60.0)
+    rig.airborne()
+    assert last_gimbal(rig) == -60.0
+
+
+def test_gimbal_reset_after_scan(rig):
+    rig.airborne()
+    rig.flight.arrive()
+    assert rig.tick() == State.SCAN
+    rig.flight.cmds.append(("gimbal", 0.0))              # something moved it mid-scan
+    for _ in range(200):
+        if rig.tick() == State.PATROL:
+            break
+    assert last_gimbal(rig) == rig.cfg.gimbal_pitch_deg == -45.0
+
+
+def test_gimbal_reset_after_investigate(rig):
+    rig.airborne()
+    see(rig, {7: (75, 75)})
+    assert rig.mission.state == State.INVESTIGATE
+    assert last_gimbal(rig) != rig.cfg.gimbal_pitch_deg  # aimed at the person
+    for _ in range(int(rig.cfg.lost_timeout_s / 0.5) + 2):
+        rig.tick(0.5)
+    assert rig.mission.state in (State.RESUME, State.PATROL)
+    assert last_gimbal(rig) == rig.cfg.gimbal_pitch_deg

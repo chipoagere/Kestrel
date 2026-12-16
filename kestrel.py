@@ -23,7 +23,7 @@ import traceback
 
 from kestrel_core import config as config_mod
 from kestrel_core import wizard
-from kestrel_core.alerts import Alerts
+from kestrel_core.alerts import Alerts, draw_box
 from kestrel_core.assessment import Assessor
 from kestrel_core.flight import Flight, FlightError
 from kestrel_core.mission import Mission, State
@@ -51,13 +51,19 @@ class Window:
             import cv2
             self.cv2 = cv2
 
-    def show(self, frame, mission) -> bool:
+    def show(self, report, mission) -> bool:
         """Returns True if the user pressed q."""
-        if not self.enabled or frame is None:
+        if not self.enabled or report is None or report.frame is None:
             return False
         cv2 = self.cv2
         try:
-            img = frame.copy()
+            img = report.frame.copy()
+            # Boxes come from the same report as the frame, so they line up;
+            # levels come from the mission's latest assessment of each track.
+            for d in report.detections:
+                a = mission.assessments.get(d.track_id)
+                level = a.level if a is not None else ""
+                draw_box(img, d.box, f"#{d.track_id} {level or '--'}", level)
             tel = mission.flight.telemetry()
             text = f"{mission.state.name}  alt {tel.alt:.1f} m  batt {tel.battery_pct}%"
             if mission.target_id is not None:
@@ -124,7 +130,7 @@ def fly(cfg, show_window: bool) -> int:
                     if tel.mode not in ("RTL", "LAND") and started - last_rtl > 3:
                         flight.rtl()
                         last_rtl = started
-                if window.show(perception.latest_frame, mission):
+                if window.show(perception.latest_report, mission):
                     raise KeyboardInterrupt
                 time.sleep(max(0.0, TICK_S - (time.monotonic() - started)))
             except KeyboardInterrupt:

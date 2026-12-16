@@ -37,6 +37,9 @@ RANGES = {
     "observe_seconds": (5, 300, "s"),
     "lost_timeout_s": (2, 120, "s"),
     "reinvestigate_after_s": (0, 3600, "s"),
+    # Camera tilt while patrolling: 0 = horizon, -90 = straight down. Must
+    # look at least a little down, or ground positions can't be estimated.
+    "gimbal_pitch_deg": (-90, -5, "deg"),
 }
 
 _HOURS_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)$")
@@ -91,7 +94,7 @@ def default_assessment() -> dict:
 
 def default_camera() -> dict:
     # Values from ardupilot_gazebo's gimbal_small_3d model (2.0 rad FOV).
-    return {"udp_port": 5600, "hfov_deg": 114.6, "patrol_pitch_deg": -20.0}
+    return {"udp_port": 5600, "hfov_deg": 114.6}
 
 
 def default_detection() -> dict:
@@ -141,6 +144,10 @@ class Config:
     # Below here: not asked by the wizard; edit config.yaml to change.
     investigate_at: str = "MEDIUM"          # lowest suspicion level worth a closer look
     reinvestigate_after_s: float = 300.0    # don't re-check the same spot within this
+    # Camera tilt for patrol and scans. With the stock ~98 deg vertical lens,
+    # -45 sees from straight below the drone out to the horizon; a near-level
+    # camera never sees people under the drone.
+    gimbal_pitch_deg: float = -45.0
     connection: str = "tcp:127.0.0.1:5762"
     camera: dict = field(default_factory=default_camera)
     detection: dict = field(default_factory=default_detection)
@@ -251,8 +258,6 @@ def _check_assessment(a: dict) -> list[str]:
 def _check_camera(cam: dict) -> list[str]:
     p = _check_range("camera.udp_port", cam["udp_port"], 1, 65535)
     p += _check_range("camera.hfov_deg", cam["hfov_deg"], 10, 170)
-    # Must look at least a little down, or ground positions can't be estimated.
-    p += _check_range("camera.patrol_pitch_deg", cam["patrol_pitch_deg"], -90, -5)
     return p
 
 
@@ -391,6 +396,12 @@ def from_dict(data: dict) -> Config:
         raise ConfigError([f"unknown setting '{k}'" for k in unknown])
 
     d = copy.deepcopy(data)
+    # Older files kept the patrol tilt as camera.patrol_pitch_deg; carry a
+    # hand-set value over rather than rejecting the file as a typo.
+    cam = d.get("camera")
+    if isinstance(cam, dict) and "patrol_pitch_deg" in cam:
+        old = cam.pop("patrol_pitch_deg")
+        d.setdefault("gimbal_pitch_deg", old)
     cfg = Config()
     problems = []
     for name in RANGES:
