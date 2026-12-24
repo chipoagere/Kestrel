@@ -112,6 +112,8 @@ class WatchLink:
         self._tel = Telemetry()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._wake = threading.Event()   # set to try again now instead of waiting
+        self.failures = 0                # connection attempts that came to nothing
         self._thread: threading.Thread | None = None
         self.status = "idle"
         self.messages: deque[str] = deque(maxlen=50)
@@ -124,9 +126,14 @@ class WatchLink:
 
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
         if self._thread:
             self._thread.join(timeout=3)
         self.status = "idle"
+
+    def retry(self) -> None:
+        """Connect again now. Returns at once; the thread does the work."""
+        self._wake.set()
 
     def telemetry(self) -> Telemetry:
         with self._lock:
@@ -135,6 +142,7 @@ class WatchLink:
     def _run(self) -> None:
         while not self._stop.is_set():
             conn = None
+            self._wake.clear()
             try:
                 self.status = f"connecting to {self.address}"
                 conn = self._connect(self.address, source_system=VIEWER_SYSID,
@@ -145,13 +153,15 @@ class WatchLink:
                 raise  # a bug, not a network problem: never hide it
             except Exception as e:
                 self.status = f"no link: {e}"
+                self.failures += 1
             finally:
                 if conn is not None:
                     try:
                         conn.close()
                     except Exception:
                         pass
-            self._stop.wait(2.0)
+            if not self._stop.is_set():
+                self._wake.wait(2.0)
 
     def _listen(self, conn) -> None:
         last_request = 0.0
@@ -159,7 +169,10 @@ class WatchLink:
         with self._lock:
             self._tel.t_heartbeat = 0.0   # a fresh connection must earn "connected"
         self.target_system = None
+        self._wake.clear()                # asked while connecting: this is the retry
         while not self._stop.is_set():
+            if self._wake.is_set():
+                return                    # retry() was called: _run reconnects
             now = time.monotonic()
             if self.target_system is not None and now - last_request > 5.0:
                 # Re-ask now and then: an autopilot reboot resets stream rates.

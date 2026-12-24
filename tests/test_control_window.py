@@ -401,6 +401,82 @@ def test_refresh_rereads_log_and_answers(app, tmp_path, no_network):
 
 def test_refresh_in_demo_reads_nothing(app, tmp_path, no_network):
     w = _window(tmp_path, demo=True)
-    w.refresh_alerts()
+    w.refresh()
     assert not (tmp_path / "reviews.jsonl").exists()
     w.close()
+
+
+def _finish(w, after=1.0):
+    w._check_refresh(w._refresh_t + after)
+
+
+def test_refresh_says_what_it_found(app, tmp_path, no_network, monkeypatch):
+    log = tmp_path / "intrusions.log"
+    log.write_text(OLDER)
+    w = _window(tmp_path)
+    retried = []
+    monkeypatch.setattr(w.link, "retry", lambda: retried.append(1))
+    log.write_text(OLDER + LINE)
+    w._poll_log()                                         # arrived on its own, still counts as new
+    w.btn_refresh.click()
+    assert retried == [1] and not w.btn_refresh.isEnabled()
+    assert "REFRESHING" in w.btn_refresh.text()
+    w.refresh()                                           # F5 while busy does nothing
+    assert retried == [1]
+    _finish(w)
+    assert not w.btn_refresh.isEnabled()                  # still looking for the drone
+    w.link.failures += 1
+    _finish(w)
+    assert w.btn_refresh.isEnabled() and w.btn_refresh.text() == "REFRESH"
+    assert "1 NEW ALERT " in w.refresh_result.text() and "NO DRONE FOUND" in w.refresh_result.text()
+    w.btn_refresh.click()
+    _finish(w, after=qt_app.REFRESH_MAX_S + 1)   # never hangs
+    assert "UP TO DATE" in w.refresh_result.text() and w.btn_refresh.isEnabled()
+    w.close()
+
+
+def test_refresh_leaves_good_or_stopped_links_alone(app, tmp_path, no_network, monkeypatch):
+    (tmp_path / "intrusions.log").write_text(LINE)
+    w = _window(tmp_path)
+    monkeypatch.setattr(w.link, "retry", lambda: pytest.fail("reconnected a working link"))
+    w.link._tel.t_heartbeat = time.monotonic()
+    w.refresh()
+    _finish(w)
+    assert "DRONE CONNECTED" in w.refresh_result.text()
+    w._stop_link()
+    w.refresh()
+    _finish(w)
+    assert w.link is None and "PRESS LISTEN" in w.refresh_result.text()
+    w.close()
+
+
+def test_refresh_keeps_alerts_when_log_is_unreachable(app, tmp_path, no_network):
+    log = tmp_path / "intrusions.log"
+    log.write_text(LINE)
+    w = _window(tmp_path)
+    log.unlink()
+    w.refresh()
+    assert "NOT FOUND" in w.refresh_result.text() and w.list.count() == 1
+    w.close()
+
+
+def test_link_retry_does_not_wait():
+    tries = []
+
+    def refuse(*a, **k):
+        tries.append(time.monotonic())
+        raise ConnectionError("refused")
+
+    link = WatchLink("tcp:x:1", connect=refuse)
+    link.start()
+    try:
+        for want in (1, 2):
+            end = time.monotonic() + 1.5                  # the normal wait is 2 s
+            while link.failures < want and time.monotonic() < end:
+                time.sleep(0.01)
+            assert link.failures == want
+            time.sleep(0.05)
+            link.retry()
+    finally:
+        link.stop()
+    assert not link._thread.is_alive()

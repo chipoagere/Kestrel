@@ -104,6 +104,10 @@ QPushButton:disabled {{ color: {C['faint']}; border-color: {C['panel']}; }}
 QPushButton#seg {{ border-radius: 13px; padding: 0px 16px; min-height: 26px; max-height: 26px; color: {C['muted']};
                   background: transparent; border: 1px solid {C['border']}; }}
 QPushButton#seg:checked {{ background: {C['text']}; color: {C['bg']}; border-color: {C['text']}; }}
+QPushButton#refresh {{ border-radius: 16px; padding: 0px 24px; min-height: 32px; max-height: 32px; color: {C['text']};
+                      background: {C['panel']}; border: 2px solid {C['text']}; }}
+QPushButton#refresh:hover {{ background: {C['border']}; }}
+QPushButton#refresh:disabled {{ color: {C['muted']}; border-color: {C['muted']}; }}
 QPushButton#real {{ color: {C['alert']}; border-color: {C['alert']}; }}
 QPushButton#real:checked {{ background: {C['alert']}; color: {C['bg']}; }}
 QPushButton#false {{ color: {C['text']}; border-color: {C['muted']}; }}

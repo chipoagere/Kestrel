@@ -57,6 +57,9 @@ def _label(text: str, font, name: str = "", colour: str | None = None) -> QLabel
 def _set_colour(label: QLabel, colour: str) -> None:
     label.setStyleSheet(f"color: {colour};")
 
+REFRESH_MIN_S = 0.6      # keep REFRESHING on screen long enough to be seen
+REFRESH_MAX_S = 12.0     # longer than the link's own 8 s wait for a heartbeat
+
 
 def _card() -> tuple[QFrame, QVBoxLayout]:
     f = QFrame()
@@ -124,6 +127,9 @@ class MainWindow(QMainWindow):
         self.tail = None if demo else LogTail(log_path)
         self._t0 = time.monotonic()
         self._pix = None
+        self._refresh_t: float | None = None      # when the running refresh began
+        self._refresh_note = ""
+        self._refresh_failures: int | None = None
 
         self.setWindowTitle("Kestrel Control" + ("  [SIMULATED DEMO]" if demo else ""))
         if os.path.exists(ICON_PATH):
@@ -145,6 +151,17 @@ class MainWindow(QMainWindow):
         nav.setContentsMargins(28, 18, 28, 0)
         pages, self.page_buttons = _segmented([("live", "LIVE"), ("reports", "REPORTS")], self.set_page)
         nav.addWidget(pages)
+        nav.addSpacing(18)
+        self.btn_refresh = QPushButton("REFRESH")
+        self.btn_refresh.setObjectName("refresh")
+        self.btn_refresh.setFont(mono(9, 600, 112))
+        self.btn_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_refresh.setToolTip("Read the alerts again and look for the drone again (F5)")
+        self.btn_refresh.clicked.connect(self.refresh)
+        nav.addWidget(self.btn_refresh)
+        nav.addSpacing(14)
+        self.refresh_result = _label("", mono(9, 500, 104))
+        nav.addWidget(self.refresh_result)
         nav.addStretch(1)
         outer.addLayout(nav)
 
@@ -189,6 +206,7 @@ class MainWindow(QMainWindow):
             if self.list.count():
                 self.list.setCurrentRow(0)   # open on the newest alert
 
+        self._seen_alerts = set(self.alerts)      # REFRESH counts new ones from here
         self._update_home()
         self.set_view("map")
         self.set_style(self.settings.map_style, remember=False)
@@ -200,7 +218,7 @@ class MainWindow(QMainWindow):
             self._log_timer.start()
         self._update_counts()
         for keys in ("F5", "Ctrl+R"):
-            QShortcut(QKeySequence(keys), self, activated=self.refresh_alerts)
+            QShortcut(QKeySequence(keys), self, activated=self.refresh)
 
     # ---------- building the window ----------
 
@@ -330,14 +348,6 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.counts = _label("", mono(7, 400, 112), "cap")
         head.addWidget(self.counts)
-        self.btn_refresh = QPushButton("REFRESH")
-        self.btn_refresh.setObjectName("seg")
-        self.btn_refresh.setFont(mono(7, 500, 118))
-        self.btn_refresh.setCursor(Qt.PointingHandCursor)
-        self.btn_refresh.setToolTip("Read the alert log and saved answers again (F5)")
-        self.btn_refresh.clicked.connect(self.refresh_alerts)
-        head.addSpacing(10)
-        head.addWidget(self.btn_refresh)
         c.addLayout(head)
         self.list = QListWidget()
         self.list.setFont(mono(8.5, 400, 104))
@@ -496,6 +506,7 @@ class MainWindow(QMainWindow):
 
     def _tick(self) -> None:
         now = time.monotonic()
+        self._check_refresh(now)
         if self.demo:
             t = now - self._t0
             tel = self.demo_drone.at(t)
@@ -578,9 +589,47 @@ class MainWindow(QMainWindow):
 
     # ---------- alerts ----------
 
-    def refresh_alerts(self) -> None:
+    def refresh(self) -> None:
+        """Read the alerts again and, if the drone's link is down, try it again now.
+        The result shows beside the button. Nothing is sent to the drone."""
+        if self._refresh_t is not None:
+            return                                # one already running
+        self._refresh_t = time.monotonic()
+        self.btn_refresh.setText("REFRESHING\u2026")
+        self.btn_refresh.setEnabled(False)
+        self.btn_refresh.repaint()                # show it before a slow disk read
+        self._refresh_note = self._reread_alerts()
+        self.refresh_result.setText(self._refresh_note)
+        self._refresh_failures = None
+        if self.link and link_health(self._refresh_t, self.link.telemetry().t_heartbeat) != "ok":
+            self._refresh_failures = self.link.failures
+            self.link.retry()
+            self.refresh_result.setText(f"{self._refresh_note}  \u00b7  LOOKING FOR DRONE\u2026")
+
+    def _check_refresh(self, now: float) -> None:
+        """Finish a running refresh once the drone answers, fails or takes too long."""
+        if self._refresh_t is None or now - self._refresh_t < REFRESH_MIN_S:
+            return
+        if self.demo:
+            drone = "SIMULATED DRONE"
+        elif not self.link:
+            drone = "DRONE LINK IS OFF: PRESS LISTEN"
+        elif link_health(now, self.link.telemetry().t_heartbeat) == "ok":
+            drone = "DRONE CONNECTED"
+        elif self._refresh_failures is not None and self.link.failures == self._refresh_failures \
+                and now - self._refresh_t < REFRESH_MAX_S:
+            return                                # still trying
+        else:
+            drone = "NO DRONE FOUND"
+        self._refresh_t = None
+        self.btn_refresh.setText("REFRESH")
+        self.btn_refresh.setEnabled(True)
+        self.refresh_result.setText(f"{time.strftime('%H:%M')}  \u00b7  {self._refresh_note}  \u00b7  {drone}")
+
+    def _reread_alerts(self) -> str:
         """Read everything again from disk: the whole alert log and the saved
-        answers. Keeps the selected alert if it is still there. Only reads."""
+        answers. Keeps the selected alert if it is still there. Only reads.
+        Returns what to tell the user."""
         item = self.list.currentItem()
         keep = item.data(Qt.UserRole) if item else None
         if self.demo:
@@ -589,8 +638,9 @@ class MainWindow(QMainWindow):
                 it = self.list.item(i)
                 self._style_item(it, self.alerts[it.data(Qt.UserRole)])
             self._update_counts()
-            self.statusBar().showMessage("Alerts refreshed (demo: nothing to read from disk)", 8000)
-            return
+            return self._count_new()
+        if not os.path.exists(self.tail.path):
+            return "ALERT LOG NOT FOUND"          # keep what is on screen
         self.reviews = Reviews(self.reviews.path)
         self.reports.reviews = self.reviews
         self.tail = LogTail(self.tail.path)
@@ -608,7 +658,14 @@ class MainWindow(QMainWindow):
             self.list.setCurrentRow(0)
         self._show_alert(self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
         self._update_counts()
-        self.statusBar().showMessage(f"Alerts refreshed: {len(self.alerts)} in the log", 8000)
+        return self._count_new()
+
+    def _count_new(self) -> str:
+        """New since the last refresh (or since opening): alerts also arrive on
+        their own every second, so counting from the click would always say 0."""
+        new = len(self.alerts.keys() - self._seen_alerts)
+        self._seen_alerts = set(self.alerts)
+        return f"{new} NEW ALERT{'' if new == 1 else 'S'}" if new else "ALERTS UP TO DATE"
 
     def _add_alert(self, a: Alert) -> None:
         if a.key in self.alerts:

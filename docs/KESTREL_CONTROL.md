@@ -62,6 +62,15 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 alerts. It doesn't open a MAVLink link, read `intrusions.log` or save any
 answers.
 
+## Refresh
+
+**REFRESH** (or F5 / Ctrl+R) sits beside LIVE and REPORTS. It reads the alert
+log and your saved answers again and, if the drone's link is down, tries to
+connect again straight away. The result shows beside the button: the time, how
+many alerts are new since the last refresh, and whether a drone was found. A
+working link is left alone, and a link you turned off with **Stop** stays off.
+New alerts also appear on their own every second. It never sends flight commands.
+
 ## Maps
 
 Two switches sit above the map.
