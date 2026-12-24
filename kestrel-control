@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Start Kestrel Control from anywhere (used by the desktop icon).
+# Extra arguments pass through, e.g.  ./kestrel-control --demo
+DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+VENV="${KESTREL_VENV:-$HOME/kestrel-ai}"
+cd "$DIR"
+if [ -x "$VENV/bin/python" ]; then
+  exec "$VENV/bin/python" kestrel_control.py "$@"
+fi
+exec python3 kestrel_control.py "$@"

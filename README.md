@@ -33,6 +33,10 @@ to `intrusions.log` and `snapshots/`, and returns home on low battery.
 Ctrl+C or `q` = return home. `--use-saved` skips the questions.
 
 Simulator test with people: see [docs/SIM_TEST.md](docs/SIM_TEST.md).
+
+**Kestrel Control** is a watch-only desktop app with a live map, telemetry and
+alert review: `./kestrel-control` (or `--demo`). See
+[docs/KESTREL_CONTROL.md](docs/KESTREL_CONTROL.md).
 Kestrel only observes, records and alerts; a human decides what happens next.
 
 ## Settings

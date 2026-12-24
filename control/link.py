@@ -1,0 +1,180 @@
+"""
+Watch-only MAVLink link: listens to a drone, never flies it.
+
+Safety rules, enforced in code rather than by convention:
+- Every outgoing message passes through a guard that only lets
+  REQUEST_DATA_STREAM out (asking the autopilot to send telemetry on this
+  link). Anything else (COMMAND_LONG, SET_MODE, position targets, arming,
+  mission uploads) raises WatchOnlyViolation before a byte is written.
+- No heartbeats are sent, and the system id is 254, not the ground-station
+  id 255 that Kestrel uses. ArduPilot's GCS failsafe watches for heartbeats
+  from SYSID_MYGCS (255); if this viewer sent them it could keep that
+  failsafe from triggering after Kestrel itself had died.
+
+Telemetry fields reuse kestrel_core.flight.Telemetry so both programs mean
+the same thing by "alt" or "battery_pct".
+"""
+from __future__ import annotations
+
+import copy
+import math
+import threading
+import time
+from collections import deque
+
+from pymavlink import mavutil
+
+from kestrel_core.flight import Telemetry
+
+mavlink = mavutil.mavlink
+
+DEFAULT_ADDRESS = "tcp:127.0.0.1:5763"
+VIEWER_SYSID = 254
+ALLOWED_OUTGOING = frozenset({"REQUEST_DATA_STREAM"})
+STALE_AFTER_S = 3.0      # no heartbeat for this long: show the link as stale
+LOST_AFTER_S = 10.0      # ...and as lost after this long
+
+
+class WatchOnlyViolation(RuntimeError):
+    pass
+
+
+def guard_mav(mav) -> None:
+    """Wrap a pymavlink MAVLink object's send() so only allowed messages leave.
+    Every *_send helper in pymavlink goes through send(), so this covers them all."""
+    if getattr(mav, "_kestrel_watch_only", False):
+        return
+    original = mav.send
+
+    def guarded_send(msg, *args, **kwargs):
+        kind = msg.get_type()
+        if kind not in ALLOWED_OUTGOING:
+            raise WatchOnlyViolation(f"blocked outgoing {kind}: Kestrel Control is watch-only")
+        return original(msg, *args, **kwargs)
+
+    mav.send = guarded_send
+    mav._kestrel_watch_only = True
+
+
+def link_health(now: float, t_heartbeat: float) -> str:
+    """'ok', 'stale' or 'lost' from the time of the last autopilot heartbeat."""
+    if t_heartbeat <= 0:
+        return "lost"
+    age = now - t_heartbeat
+    if age < STALE_AFTER_S:
+        return "ok"
+    return "stale" if age < LOST_AFTER_S else "lost"
+
+
+def apply_message(t: Telemetry, msg, now: float, target_system: int | None) -> str | None:
+    """Update telemetry from one message. Returns autopilot text worth showing."""
+    kind = msg.get_type()
+    if kind == "HEARTBEAT":
+        if (target_system is None or msg.get_srcSystem() == target_system) \
+                and msg.type != mavlink.MAV_TYPE_GCS \
+                and msg.autopilot != mavlink.MAV_AUTOPILOT_INVALID:
+            t.armed = bool(msg.base_mode & mavlink.MAV_MODE_FLAG_SAFETY_ARMED)
+            t.mode = mavutil.mode_string_v10(msg)
+            t.t_heartbeat = now
+    elif kind == "LOCAL_POSITION_NED":
+        t.north, t.east = msg.x, msg.y
+        t.t_position = now
+    elif kind == "GLOBAL_POSITION_INT":
+        t.alt = msg.relative_alt / 1000
+        t.lat, t.lon = msg.lat / 1e7, msg.lon / 1e7
+    elif kind == "ATTITUDE":
+        t.heading_deg = math.degrees(msg.yaw) % 360
+    elif kind == "SYS_STATUS":
+        if msg.battery_remaining != -1:
+            t.battery_pct = msg.battery_remaining
+            t.t_battery = now
+    elif kind == "BATTERY_STATUS":
+        if msg.battery_remaining != -1 and now - t.t_battery > 2:
+            t.battery_pct = msg.battery_remaining
+            t.t_battery = now
+    elif kind == "STATUSTEXT":
+        if msg.severity <= mavlink.MAV_SEVERITY_WARNING:
+            return msg.text
+    return None
+
+
+class WatchLink:
+    """Background thread that connects, listens and reconnects. The GUI polls
+    telemetry() and status; nothing here touches Qt."""
+
+    def __init__(self, address: str = DEFAULT_ADDRESS, connect=mavutil.mavlink_connection):
+        self.address = address
+        self._connect = connect
+        self._tel = Telemetry()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self.status = "idle"
+        self.messages: deque[str] = deque(maxlen=50)
+        self.target_system: int | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._run, name="watch-link", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=3)
+        self.status = "idle"
+
+    def telemetry(self) -> Telemetry:
+        with self._lock:
+            return copy.copy(self._tel)
+
+    def _run(self) -> None:
+        while not self._stop.is_set():
+            conn = None
+            try:
+                self.status = f"connecting to {self.address}"
+                conn = self._connect(self.address, source_system=VIEWER_SYSID,
+                                     source_component=mavlink.MAV_COMP_ID_MISSIONPLANNER)
+                guard_mav(conn.mav)
+                self._listen(conn)
+            except WatchOnlyViolation:
+                raise  # a bug, not a network problem: never hide it
+            except Exception as e:
+                self.status = f"no link: {e}"
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+            self._stop.wait(2.0)
+
+    def _listen(self, conn) -> None:
+        last_request = 0.0
+        with self._lock:
+            self._tel.t_heartbeat = 0.0   # a fresh connection must earn "connected"
+        self.target_system = None
+        while not self._stop.is_set():
+            now = time.monotonic()
+            if self.target_system is not None and now - last_request > 5.0:
+                # Re-ask now and then: an autopilot reboot resets stream rates.
+                conn.mav.request_data_stream_send(
+                    self.target_system, 0, mavlink.MAV_DATA_STREAM_ALL, 4, 1)
+                last_request = now
+            msg = conn.recv_match(blocking=True, timeout=0.5)
+            now = time.monotonic()
+            if msg is not None and msg.get_type() != "BAD_DATA":
+                if msg.get_type() == "HEARTBEAT" and self.target_system is None \
+                        and msg.type != mavlink.MAV_TYPE_GCS \
+                        and msg.autopilot != mavlink.MAV_AUTOPILOT_INVALID:
+                    self.target_system = msg.get_srcSystem()
+                with self._lock:
+                    text = apply_message(self._tel, msg, now, self.target_system)
+                if text:
+                    self.messages.append(text)
+            with self._lock:
+                health = link_health(now, self._tel.t_heartbeat)
+            self.status = {"ok": "connected", "stale": "link stale",
+                           "lost": "waiting for heartbeat"}[health]
+            if health == "lost" and self._tel.t_heartbeat > 0:
+                raise ConnectionError("heartbeat lost")

@@ -8,3 +8,9 @@ intrusions.log
 snapshots/
 __pycache__/
 .pytest_cache/
+# Operator answers on alerts (Kestrel Control); evidence, like the log.
+reviews.jsonl
+# Windows builds (PyInstaller)
+build/
+dist/
+*.spec
