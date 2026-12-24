@@ -1,6 +1,7 @@
 """Smoke tests for the Kestrel Control window, run without a screen.
 Skipped where PySide6 isn't installed (e.g. on the drone's computer)."""
 import json
+import time
 import os
 
 import pytest
@@ -199,3 +200,64 @@ def test_home_learned_from_alert_log(app, tmp_path, no_network):
 def test_format_reasons_escapes_and_scores():
     out = qt_app.format_reasons(["+4 inside <restricted> zone", "no score here"])
     assert "&lt;restricted&gt;" in out and "+4" in out and "Inside" in out and "No score here" in out
+
+
+def test_globe_zoom_depends_on_satellite(app, tmp_path, no_network, monkeypatch):
+    from control import globe_math as gm
+    monkeypatch.setattr("control.qt_globe.GlobeTiles._fetch", lambda self, key: None)
+    w = _window(tmp_path, home=HOME)
+    w.resize(1200, 800)
+    g = w.globe
+    offline_max = g.max_zoom()
+    g.zoom_by(1e9)
+    assert g.zoom == offline_max and "SWITCH TO SATELLITE" in g._hint()
+    w.style_buttons["satellite"].click()
+    assert g.satellite and g.max_zoom() > offline_max * 1000
+    g.zoom_by(1e9)
+    assert gm.metres_per_pixel(g.radius()) == pytest.approx(0.25, rel=0.01)   # street level
+    w.style_buttons["dark"].click()
+    assert not g.satellite and g.zoom == offline_max                          # back within offline detail
+    w.close()
+
+
+def test_globe_zoom_keeps_point_under_cursor(app, tmp_path, no_network):
+    from PySide6.QtCore import QPointF
+    w = _window(tmp_path, home=HOME)
+    w.resize(1200, 800)
+    g = w.globe
+    g.lat0, g.lon0, g.zoom = 0.0, 0.0, 1.0
+    at = QPointF(g.width() / 2 + 60, g.height() / 2 - 40)
+    before = g._under(at)
+    g.zoom_by(1.5, at)
+    after = g._under(at)
+    assert after == pytest.approx(before, abs=0.005)
+    w.close()
+
+
+def test_globe_flies_down_to_site_scale_with_satellite(app, tmp_path, no_network, monkeypatch):
+    monkeypatch.setattr("control.qt_globe.GlobeTiles._fetch", lambda self, key: None)
+    w = _window(tmp_path, config=SIM_CONFIG, home=HOME)
+    w.resize(1200, 800)
+    w.style_buttons["satellite"].click()
+    g = w.globe
+    w.set_view("globe")
+    g.fly_in()
+    target = g._fly[3]
+    # The whole site fills the view, unless that's closer than street level
+    assert target == pytest.approx(min(g.site_zoom(), g.max_zoom()))
+    assert target > 1000
+    g.finish_fly()
+    assert w.stack.currentWidget() is w.map
+    assert len(g.outlines) == 4                              # 3 zones + perimeter
+    w.close()
+
+
+def test_demo_drone_shown_on_globe(app, tmp_path, no_network):
+    from control import site
+    w = _window(tmp_path, demo=True)
+    w._t0 -= 5
+    w._tick()
+    tel = w.demo_drone.at(time.monotonic() - w._t0)
+    lat, lon, _ = w.globe.drone
+    assert site.distance_m((lat, lon), site.offset_to_latlon(site.DEMO_HOME, tel.north, tel.east)) < 2
+    w.close()

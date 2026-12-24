@@ -57,9 +57,13 @@ answers.
 
 Two switches sit above the map.
 
-- **2D MAP / GLOBE.** The globe is NASA's Blue Marble, drawn by the app
-  itself (no browser). Drag to rotate, scroll to zoom, and click to fly in
-  to the site and land on the 2D map.
+- **2D MAP / GLOBE.** The globe is drawn by the app itself (no browser).
+  Drag to rotate, scroll to zoom towards the cursor, and click to fly in to
+  the site and land on the 2D map. Zoomed out it shows NASA's Blue Marble.
+  With SATELLITE on, zooming in streams the same satellite tiles onto the
+  globe, down to street level, with the perimeter, zones and drone drawn on
+  top. With DARK on it stays offline, so it stops at Blue Marble's detail
+  (about 10 km a pixel) and says so.
 - **DARK / SATELLITE.** Dark works anywhere, with no internet. Satellite uses
   Esri World Imagery tiles, credited in the corner. Every tile you view is
   cached, so areas you've looked at before still show offline. If the
@@ -92,7 +96,7 @@ map_style: dark         # written by the app
 
 Before using satellite at a real site, two things to know:
 - Fetching tiles tells the tile server roughly where the site is, the same as
-  opening that spot in any web map. The dark map and the globe send nothing.
+  opening that spot in any web map. With DARK selected, neither view sends anything.
 - Esri's free basemaps have usage terms. For commercial use, check them or
   point `tiles.url` at a provider you have an agreement with.
 

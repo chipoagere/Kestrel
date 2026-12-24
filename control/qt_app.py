@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
 
 from kestrel_core.config import Config, ConfigError, load
 
+from . import geo
 from . import settings as settings_mod
 from . import site
 from .alerts_log import Alert, LogTail, resolve_snapshot
@@ -145,7 +146,9 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
 
         self.map.set_site(cfg.perimeter, cfg.zones)
-        self.tiles = TileLayer(self.map.scene(), self.settings.tiles, cache_dir or default_cache_dir(), self)
+        cache_dir = cache_dir or default_cache_dir()
+        self.tiles = TileLayer(self.map.scene(), self.settings.tiles, cache_dir, self)
+        self.globe.set_imagery(self.settings.tiles, cache_dir)   # same tiles, same cache
         self.tiles.offline.connect(self._tiles_offline)
         self.map.view_changed.connect(self.tiles.request_refresh)
         notes = [cfg_note] + self.settings.problems
@@ -355,6 +358,7 @@ class MainWindow(QMainWindow):
         self.style_buttons[name].setChecked(True)
         self.map.set_style(name, self.settings.tiles.credit)
         self.tiles.set_enabled(name == "satellite", self.map)
+        self.globe.set_satellite(name == "satellite")
         if remember and not self.demo and self.settings.map_style != name:
             self.settings.map_style = name
             self._save_settings()
@@ -385,7 +389,10 @@ class MainWindow(QMainWindow):
             self.home = new
             self.tiles.set_home(new)
             self.tiles.request_refresh()
-            self.globe.set_site(new, "SIMULATED SITE" if self.demo else "SITE")
+            pts = list(self.cfg.perimeter) + [p for z in self.cfg.zones for p in z.points]
+            _, _, w, h = geo.bounds(pts, margin=10)
+            self.globe.set_site(new, "SIMULATED SITE" if self.demo else "SITE",
+                                self.cfg.perimeter, self.cfg.zones, span_m=max(w, h))
         if source != self.home_source or moved:
             self.home_source = source
             self.site_label.setText(f"SITE  {new[0]:.5f}, {new[1]:.5f}  \u00b7  {source}")
@@ -450,6 +457,7 @@ class MainWindow(QMainWindow):
             if health == "lost":
                 self._blank_readouts()
                 self.map.update_drone(0, 0, 0, visible=False)
+                self.globe.set_drone(None)
                 return
             self._update_home(tel)
         else:
@@ -472,6 +480,8 @@ class MainWindow(QMainWindow):
                         else COLOURS["text"])
         has_pos = self.demo or tel.t_position > 0
         self.map.update_drone(tel.north, tel.east, tel.heading_deg, visible=has_pos)
+        self.globe.set_drone(site.offset_to_latlon(self.home, tel.north, tel.east)
+                             if has_pos and self.home else None, tel.heading_deg)
 
     def _show_link(self, text: str, colour: str, tip: str = "") -> None:
         self.v_link.setText(text)

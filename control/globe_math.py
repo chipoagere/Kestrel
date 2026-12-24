@@ -8,8 +8,15 @@ at that centre, and z points at the viewer.
 from __future__ import annotations
 
 import math
+from collections import OrderedDict
 
 import numpy as np
+
+EARTH_RADIUS_M = 6378137.0
+TILE_PX = 256
+MIN_TILE_ZOOM = 3          # below this, the whole-Earth Blue Marble looks better
+PARENT_LEVELS = 6          # while a tile loads, show a blurrier parent tile instead
+MAX_MERC_LAT = 85.05112878
 
 
 def unit(lat: float, lon: float) -> np.ndarray:
@@ -76,6 +83,51 @@ def neutralise_ocean(rgb: np.ndarray) -> np.ndarray:
     return out
 
 
+def metres_per_pixel(radius_px: float) -> float:
+    """Ground size of one screen pixel at the centre of the globe."""
+    return EARTH_RADIUS_M / radius_px
+
+
+def tile_zoom(radius_px: float, lat0: float, max_zoom: int) -> int:
+    """Map-tile zoom whose pixels best match the globe's centre at this size."""
+    px_per_m = radius_px / EARTH_RADIUS_M
+    z = math.log2(156543.03392 * max(0.05, math.cos(math.radians(lat0))) * px_per_m)
+    return max(0, min(max_zoom, round(z)))
+
+
+class TileTexture:
+    """Decoded map tiles for the globe, newest kept, oldest dropped.
+    Each tile is a (256, 256) uint32 ARGB array keyed by (z, x, y)."""
+
+    def __init__(self, max_zoom: int = 19, capacity: int = 300):
+        self.max_zoom = max_zoom
+        self.capacity = capacity
+        self._tiles: OrderedDict[tuple[int, int, int], np.ndarray] = OrderedDict()
+
+    def add(self, key, tile: np.ndarray) -> None:
+        if tile.shape != (TILE_PX, TILE_PX):
+            raise ValueError("tiles must be 256 x 256")
+        self._tiles[key] = tile
+        self._tiles.move_to_end(key)
+        while len(self._tiles) > self.capacity:
+            self._tiles.popitem(last=False)
+
+    def get(self, key):
+        t = self._tiles.get(key)
+        if t is not None:
+            self._tiles.move_to_end(key)
+        return t
+
+    def __contains__(self, key):
+        return key in self._tiles
+
+    def __len__(self):
+        return len(self._tiles)
+
+    def clear(self) -> None:
+        self._tiles.clear()
+
+
 class GlobeRenderer:
     """Draws the textured globe into a (h, w) uint32 ARGB buffer.
 
@@ -92,7 +144,9 @@ class GlobeRenderer:
     def _geometry(self, w: int, h: int, radius: float):
         key = (w, h, round(radius, 3))
         if key != self._geom_key:
-            ys, xs = np.mgrid[0:h, 0:w].astype(np.float32)
+            # float64 once zoomed in: at street level a pixel is ~1e-7 of the radius
+            dtype = np.float64 if radius > 20000 else np.float32
+            ys, xs = np.mgrid[0:h, 0:w].astype(dtype)
             x = (xs + 0.5 - w / 2) / radius
             y = (h / 2 - ys - 0.5) / radius
             r2 = x * x + y * y
@@ -103,12 +157,19 @@ class GlobeRenderer:
             self._geom_key = key
         return self._geom
 
-    def render(self, w: int, h: int, radius: float, lat0: float, lon0: float) -> np.ndarray:
+    def render(self, w: int, h: int, radius: float, lat0: float, lon0: float,
+               tiles: TileTexture | None = None) -> np.ndarray:
+        """Blue Marble everywhere; where `tiles` has imagery for the view, map
+        tiles on top. After a call, `self.wanted` lists the tiles that would
+        sharpen this view (nearest the centre first) and `self.tile_level` is
+        the zoom used, or None if tiles weren't used."""
+        self.wanted: list[tuple[int, int, int]] = []
+        self.tile_level: int | None = None
         out = np.full((h, w), self.background, dtype=np.uint32)
         inside, x, y, z = self._geometry(w, h, radius)
         if x.size == 0:
             return out
-        c, e, n = (v.astype(np.float32) for v in basis(lat0, lon0))
+        c, e, n = (v.astype(x.dtype) for v in basis(lat0, lon0))
         vx = z * c[0] + x * e[0] + y * n[0]
         vy = z * c[1] + x * e[1] + y * n[1]
         vz = z * c[2] + x * e[2] + y * n[2]
@@ -116,5 +177,47 @@ class GlobeRenderer:
         lon = np.arctan2(vy, vx)
         u = ((lon / (2 * np.pi) + 0.5) * self.tw).astype(np.int32) % self.tw
         v = ((0.5 - lat / np.pi) * self.th).astype(np.int32).clip(0, self.th - 1)
-        out[inside] = self.tex[v, u]
+        colours = self.tex[v, u]
+        if tiles is not None:
+            level = tile_zoom(radius, lat0, tiles.max_zoom)
+            if level >= MIN_TILE_ZOOM:
+                self.tile_level = level
+                self._apply_tiles(colours, lat, lon, level, tiles, x, y)
+        out[inside] = colours
         return out
+
+    def _apply_tiles(self, colours, lat, lon, level, tiles, x, y) -> None:
+        lat_deg = np.degrees(lat)
+        in_merc = np.abs(lat_deg) < MAX_MERC_LAT
+        # Web Mercator: same maths as control.tiles, vectorised.
+        merc_y = (1.0 - np.arcsinh(np.tan(np.radians(np.clip(lat_deg, -MAX_MERC_LAT, MAX_MERC_LAT))))
+                  / np.pi) / 2.0
+        merc_x = (np.degrees(lon) + 180.0) / 360.0
+        todo = in_merc.copy()
+        for lv in range(level, max(MIN_TILE_ZOOM - 1, level - PARENT_LEVELS) - 1, -1):
+            if not todo.any():
+                break
+            nt = 2 ** lv
+            fx, fy = merc_x * nt, merc_y * nt
+            tx = np.floor(fx).astype(np.int64) % nt
+            ty = np.clip(np.floor(fy).astype(np.int64), 0, nt - 1)
+            key = tx * nt + ty
+            # Which tiles does the view touch? A sparse sample finds them all:
+            # tiles are far bigger than the sampling step.
+            step = max(1, key.size // 40000)
+            present = np.unique(key[todo][::step]) if todo.any() else []
+            if lv == level:
+                centre = np.argmin(x * x + y * y)
+                cx, cy = fx[centre], fy[centre]
+                want = [(lv, int(k // nt), int(k % nt)) for k in present]
+                want.sort(key=lambda t: (t[1] + 0.5 - cx) ** 2 + (t[2] + 0.5 - cy) ** 2)
+                self.wanted = [t for t in want if t not in tiles]
+            px = ((fx - np.floor(fx)) * TILE_PX).astype(np.int32).clip(0, TILE_PX - 1)
+            py = ((fy - np.floor(fy)) * TILE_PX).astype(np.int32).clip(0, TILE_PX - 1)
+            for k in present:
+                tile = tiles.get((lv, int(k // nt), int(k % nt)))
+                if tile is None:
+                    continue
+                m = todo & (key == k)
+                colours[m] = tile[py[m], px[m]]
+                todo &= ~m

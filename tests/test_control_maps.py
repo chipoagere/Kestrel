@@ -188,3 +188,63 @@ def test_neutralise_ocean_keeps_land():
     r, g, b = out[0, 0]
     assert r == g == b and r < 30                 # navy became neutral dark
     assert (out[0, 1] == px[0, 1]).all() and (out[0, 2] == px[0, 2]).all()
+
+
+# ---------- map tiles on the globe ----------
+
+def test_globe_tile_zoom_matches_2d_map_zoom():
+    radius = gm.EARTH_RADIUS_M / tiles.metres_per_pixel(HOME[0], 17) / math.cos(math.radians(HOME[0]))
+    # A globe whose centre pixel matches a z17 tile pixel picks z17 like the 2D map
+    assert gm.tile_zoom(radius * math.cos(math.radians(HOME[0])), HOME[0], 19) in (16, 17, 18)
+    assert gm.tile_zoom(1e12, HOME[0], 19) == 19
+    assert gm.tile_zoom(60, HOME[0], 19) < gm.MIN_TILE_ZOOM   # whole small globe: Blue Marble
+
+
+def test_tile_texture_capacity_and_shape():
+    t = gm.TileTexture(capacity=2)
+    a = np.zeros((256, 256), dtype=np.uint32)
+    t.add((1, 0, 0), a)
+    t.add((1, 0, 1), a)
+    t.get((1, 0, 0))                 # touched: kept
+    t.add((1, 1, 1), a)
+    assert (1, 0, 0) in t and (1, 0, 1) not in t and len(t) == 2
+    with pytest.raises(ValueError):
+        t.add((1, 2, 2), np.zeros((10, 10), dtype=np.uint32))
+
+
+def _tile_under(lat, lon, z):
+    x, y = tiles.latlon_to_tile(lat, lon, z)
+    return z, int(x), int(y)
+
+
+def test_globe_draws_tiles_at_street_level_and_asks_for_missing():
+    tex = np.full((180, 360), 0xFF000000, dtype=np.uint32)
+    r = gm.GlobeRenderer(tex, background=0xFF111111)
+    radius = gm.EARTH_RADIUS_M / 0.5                 # 0.5 m per pixel
+    level = gm.tile_zoom(radius, HOME[0], 19)
+    store = gm.TileTexture(19)
+    img = r.render(64, 64, radius, *HOME, tiles=store)
+    assert r.tile_level == level and r.wanted[0] == _tile_under(*HOME, level)
+    assert img[32, 32] == 0xFF000000                 # nothing loaded yet: Blue Marble
+    store.add(_tile_under(*HOME, level), np.full((256, 256), 0xFF00FF00, dtype=np.uint32))
+    img = r.render(64, 64, radius, *HOME, tiles=store)
+    assert img[32, 32] == 0xFF00FF00                 # now the map tile
+
+
+def test_globe_uses_parent_tile_while_child_loads():
+    tex = np.full((180, 360), 0xFF000000, dtype=np.uint32)
+    r = gm.GlobeRenderer(tex)
+    radius = gm.EARTH_RADIUS_M / 2.0
+    level = gm.tile_zoom(radius, HOME[0], 19)
+    store = gm.TileTexture(19)
+    store.add(_tile_under(*HOME, level - 2), np.full((256, 256), 0xFF0000FF, dtype=np.uint32))
+    img = r.render(32, 32, radius, *HOME, tiles=store)
+    assert img[16, 16] == 0xFF0000FF
+    assert _tile_under(*HOME, level) in r.wanted
+
+
+def test_globe_without_tiles_stays_blue_marble():
+    tex = np.full((180, 360), 0xFF123456, dtype=np.uint32)
+    r = gm.GlobeRenderer(tex)
+    img = r.render(32, 32, gm.EARTH_RADIUS_M, *HOME)       # deep zoom, no tile store
+    assert img[16, 16] == 0xFF123456 and r.wanted == [] and r.tile_level is None
