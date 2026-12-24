@@ -28,11 +28,15 @@ from kestrel_core.flight import Telemetry
 
 mavlink = mavutil.mavlink
 
-DEFAULT_ADDRESS = "tcp:127.0.0.1:5763"
+# MAVProxy's extra output from start_sim.sh. Unlike SITL's own ports
+# (5760-5763), which accept one client per simulator run, it accepts a
+# viewer again every time one reconnects.
+DEFAULT_ADDRESS = "tcp:127.0.0.1:5770"
 VIEWER_SYSID = 254
 ALLOWED_OUTGOING = frozenset({"REQUEST_DATA_STREAM"})
 STALE_AFTER_S = 3.0      # no heartbeat for this long: show the link as stale
 LOST_AFTER_S = 10.0      # ...and as lost after this long
+FIRST_HEARTBEAT_S = 8.0  # connected but silent this long: reconnect and say why
 
 
 class WatchOnlyViolation(RuntimeError):
@@ -151,6 +155,7 @@ class WatchLink:
 
     def _listen(self, conn) -> None:
         last_request = 0.0
+        opened = time.monotonic()
         with self._lock:
             self._tel.t_heartbeat = 0.0   # a fresh connection must earn "connected"
         self.target_system = None
@@ -178,3 +183,8 @@ class WatchLink:
                            "lost": "waiting for heartbeat"}[health]
             if health == "lost" and self._tel.t_heartbeat > 0:
                 raise ConnectionError("heartbeat lost")
+            if self._tel.t_heartbeat == 0 and now - opened > FIRST_HEARTBEAT_S:
+                # Typical of SITL's own ports after another program has used
+                # them: the connection opens but nothing ever arrives.
+                raise ConnectionError("connected but no data; the port may already "
+                                      "have been used by another program")

@@ -80,6 +80,9 @@ class Mission:
         self.state: State | None = None
         self.tracks: dict[int, TrackHistory] = {}
         self.boxes: dict[int, tuple] = {}
+        # The last frame each person was actually in, so every alert's photo
+        # shows that person, not whatever the camera sees right now.
+        self.evidence: dict[int, object] = {}
         self.assessments = {}
         self.alerted: dict[int, str] = {}
         self.last_report = None
@@ -183,6 +186,8 @@ class Mission:
             h = self.tracks.setdefault(d.track_id, TrackHistory(d.track_id))
             h.add(Sighting(report.t, d.ground, d.ppe))
             self.boxes[d.track_id] = d.box
+            if report.frame is not None:
+                self.evidence[d.track_id] = report.frame
         if self.state == State.OBSERVE and report.frame is not None:
             self.alerts.add_frame(report.frame)
 
@@ -190,7 +195,7 @@ class Mission:
         for tid in [t for t, h in self.tracks.items() if now - h.last_seen > TRACK_FORGET_S]:
             if tid == self.target_id and self.state in (State.INVESTIGATE, State.OBSERVE):
                 continue
-            for d in (self.tracks, self.boxes, self.assessments, self.alerted):
+            for d in (self.tracks, self.boxes, self.evidence, self.assessments, self.alerted):
                 d.pop(tid, None)
 
     def _confirmed(self, h: TrackHistory) -> bool:
@@ -205,14 +210,18 @@ class Mission:
     def _assess_and_alert(self, now) -> None:
         minute = self.minute_of_day()
         for tid, h in self.tracks.items():
-            if not self._confirmed(h) or now - h.last_seen > RECENT_S:
+            if now - h.last_seen > RECENT_S:
                 continue
+            # Rate everyone from their first frame, so every box on screen
+            # carries a level. Alerts still wait for confirm_frames: one-frame
+            # "people" are usually shadows or posts.
             a = self.assessor.assess(h, minute)
             self.assessments[tid] = a
+            if not self._confirmed(h):
+                continue
             prev = self.alerted.get(tid)
             if a.level != "LOW" and (prev is None or RANK[a.level] > RANK[prev]):
-                frame = self.last_report.frame if self.last_report else None
-                self.alerts.alert(tid, a, self._where(h), frame, self.boxes.get(tid))
+                self.alerts.alert(tid, a, self._where(h), self.evidence.get(tid), self.boxes.get(tid))
                 self.alerted[tid] = a.level
             elif prev is None:
                 self.alerts.info(f"person #{tid} seen: {a.explain()}")
@@ -315,7 +324,7 @@ class Mission:
         best = None
         for tid, a in self.assessments.items():
             h = self.tracks.get(tid)
-            if (h is None or RANK[a.level] < RANK[self.cfg.investigate_at]
+            if (h is None or not self._confirmed(h) or RANK[a.level] < RANK[self.cfg.investigate_at]
                     or now - h.last_seen > 1.0 or h.position is None
                     or self._recently_investigated(tid, h.position, now)):
                 continue
@@ -359,7 +368,7 @@ class Mission:
     def _on_observe(self) -> None:
         self._observe_until = self.clock() + self.cfg.observe_seconds
         h = self.tracks[self.target_id]
-        frame = self.last_report.frame if self.last_report else None
+        frame = self.evidence.get(self.target_id)
         if frame is not None:
             self.alerts.start_clip(self.target_id, (frame.shape[1], frame.shape[0]))
         self.alerts.alert(self.target_id, self.assessments[self.target_id], self._where(h),

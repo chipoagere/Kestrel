@@ -22,7 +22,10 @@ echo "Camera on."
 
 echo "Starting ArduPilot..."
 tmux new-window -t "$SESSION:" -n sitl \
-  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console; bash"
+  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console --out=tcpin:0.0.0.0:5770; bash"
+
+# --out=tcpin:0.0.0.0:5770 is for Kestrel Control (Ubuntu app or Windows .exe).
+# SITL's own ports accept one client per run; MAVProxy's accepts reconnects.
 
 # Wait until ArduPilot opens the port Kestrel connects to
 until ss -ltn | grep -q ':5762 '; do sleep 2; done

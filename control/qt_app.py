@@ -30,7 +30,9 @@ from .qt_tiles import TileLayer
 from .reviews import Reviews
 from .theme import COLOURS, LEVEL_COLOURS, mono, sans
 
-ICON_PATH = os.path.join(os.path.dirname(__file__), "assets", "kestrel.svg")
+ASSETS = os.path.join(os.path.dirname(__file__), "assets")
+ICON_PATH = os.path.join(ASSETS, "kestrel_icon.png")
+LOGO_PATH = os.path.join(ASSETS, "quorin_mark.png")
 VERDICT_TEXT = {"real": "REAL THREAT", "false": "FALSE ALARM", None: "NOT REVIEWED"}
 HOME_MOVED_M = 25.0       # a new home further than this redraws the satellite map
 _REASON_RE = re.compile(r"^([+-]\d+)\s+(.*)$")
@@ -198,8 +200,10 @@ class MainWindow(QMainWindow):
     def _readout(self, lay: QHBoxLayout, caption: str, min_width: int) -> QLabel:
         box = QVBoxLayout()
         box.setSpacing(4)
-        box.addWidget(_label(caption, mono(7, 400, 125), "cap"))
+        cap = _label(caption, mono(7, 400, 125), "cap")
+        box.addWidget(cap)
         val = _label("--", mono(15, 300, 100))
+        val.caption = cap
         val.setMinimumWidth(min_width)
         box.addWidget(val)
         lay.addLayout(box)
@@ -214,6 +218,16 @@ class MainWindow(QMainWindow):
         lay.setContentsMargins(28, 12, 28, 12)
         lay.setSpacing(0)
 
+        logo = QLabel()
+        mark = QPixmap(LOGO_PATH)
+        if not mark.isNull():
+            dpr = self.devicePixelRatioF()
+            mark = mark.scaled(int(38 * dpr), int(38 * dpr), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            mark.setDevicePixelRatio(dpr)
+            logo.setPixmap(mark)
+            logo.setToolTip("Quorin Technologies")
+            lay.addWidget(logo, 0, Qt.AlignVCenter)
+            lay.addSpacing(16)
         brand = QVBoxLayout()
         brand.setSpacing(2)
         brand.addWidget(_label("KESTREL", sans(19, 200, 135)))
@@ -236,7 +250,7 @@ class MainWindow(QMainWindow):
         self.address = QLineEdit("simulated" if self.demo else address)
         self.address.setFont(mono(9, 400, 100))
         self.address.setFixedWidth(220)
-        self.address.setToolTip("Any MAVLink address, e.g. tcp:127.0.0.1:5763, udp:0.0.0.0:14550")
+        self.address.setToolTip("Any MAVLink address, e.g. tcp:127.0.0.1:5770, udp:0.0.0.0:14550")
         self.address.returnPressed.connect(self._reconnect)
         lay.addWidget(self.address, 0, Qt.AlignVCenter)
         lay.addSpacing(8)
@@ -466,7 +480,9 @@ class MainWindow(QMainWindow):
             return
 
         mode = tel.mode or "--"
-        self.v_mode.setText(f"{mode}{'  ARMED' if tel.armed else ''}")
+        self.v_mode.setText(mode)
+        # Armed goes in the caption so a long mode name never pushes it out of view.
+        self.v_mode.caption.setText("MODE  ·  ARMED" if tel.armed else "MODE  ·  DISARMED")
         _set_colour(self.v_mode, COLOURS["text"])
         self.v_alt.setText(f"{tel.alt:.1f} m")
         _set_colour(self.v_alt, COLOURS["text"])
@@ -489,6 +505,7 @@ class MainWindow(QMainWindow):
         self.v_link.setToolTip(tip)
 
     def _blank_readouts(self) -> None:
+        self.v_mode.caption.setText("MODE")
         for v in (self.v_mode, self.v_alt, self.v_batt):
             v.setText("--")
             _set_colour(v, COLOURS["muted"])

@@ -41,7 +41,7 @@ reinvestigate_after_s: 300.0
 gimbal_pitch_deg: -45.0
 connection: tcp:127.0.0.1:5762
 camera: {udp_port: 5600, hfov_deg: 114.6}
-detection: {model: yolo11n.pt, confidence: 0.5, confirm_frames: 5, tracker: bytetrack.yaml}
+detection: {model: yolo11n.pt, confidence: 0.35, confirm_frames: 3, tracker: kestrel_bytetrack.yaml}
 ppe:
   model: ''
   confidence: 0.5

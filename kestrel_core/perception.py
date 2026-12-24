@@ -119,7 +119,7 @@ class Perception(threading.Thread):
     def _process(self, model, ppe, frame, pose, cam, now) -> FrameReport:
         r = model.track(frame, persist=True, classes=[PERSON_CLASS],
                         conf=self.cfg.detection["confidence"],
-                        tracker=self.cfg.detection["tracker"], verbose=False)[0]
+                        tracker=resolve_path(self.cfg.detection["tracker"]), verbose=False)[0]
         shown = frame.copy()
         detections = []
         boxes = r.boxes

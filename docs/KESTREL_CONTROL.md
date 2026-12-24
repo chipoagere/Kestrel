@@ -28,7 +28,7 @@ the entry appears in the Windows Start menu, in the Ubuntu folder.
 ## Running from a terminal
 
 ```bash
-./kestrel-control                                  # listen on tcp:127.0.0.1:5763
+./kestrel-control                                  # listen on tcp:127.0.0.1:5770
 ./kestrel-control --config sim/kestrel_sim.yaml    # the simulator's site map
 ./kestrel-control --address udp:0.0.0.0:14550      # another MAVLink drone
 ./kestrel-control --demo                           # pretend drone, clearly labelled
@@ -38,8 +38,17 @@ The address can also be changed in the top bar: type it and press Enter, or
 use **Stop** / **Listen**. Any pymavlink address works (`tcp:`, `udp:`,
 `udpout:`, a serial port like `/dev/ttyUSB0,57600`).
 
-Port 5763 is ArduPilot SITL's second TCP port; Kestrel itself uses 5762, so
-both can be connected at once.
+Port 5770 is an extra output that `start_sim.sh` asks MAVProxy for. Use it
+rather than SITL's own ports (5760-5763): those accept one program per
+simulator run, so once something has connected and gone, reconnecting gets
+a connection with no data. 5770 accepts the app again every time, from
+Ubuntu or from the Windows .exe (WSL forwards `127.0.0.1` to Windows). If a
+port connects but sends nothing for 8 s, the status bar says so.
+
+**The Windows .exe and alerts:** if there is no `intrusions.log` next to the
+.exe, it looks for `\\wsl.localhost\Ubuntu\home\<you>\kestrel` and reads
+alerts, photos and the site config from there, saving your reviews there too.
+A `config.yaml` next to the .exe still wins over the one in WSL.
 
 | File | What Kestrel Control does with it |
 |---|---|
@@ -116,8 +125,11 @@ Build on a Windows PC; PyInstaller can't cross-build from Linux.
    pip install PySide6 pymavlink pyyaml numpy pyinstaller
    ```
    (No ultralytics or OpenCV: the app doesn't use them.)
-3. Make an icon: convert `control/assets/kestrel.svg` to `kestrel.ico`
-   (e.g. with Inkscape or any online SVG-to-ICO converter).
+3. Make an icon from `control/assets/kestrel_icon.png` (the Quorin mark):
+   ```powershell
+   python -c "from PIL import Image; Image.open('control/assets/kestrel_icon.png').save('kestrel.ico', sizes=[(16,16),(32,32),(48,48),(256,256)])"
+   ```
+   (`pip install pillow` first; it's only needed for this step.)
    `--add-data` below bundles the fonts and the globe image.
 4. Build:
    ```powershell

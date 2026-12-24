@@ -261,3 +261,20 @@ def test_demo_drone_shown_on_globe(app, tmp_path, no_network):
     lat, lon, _ = w.globe.drone
     assert site.distance_m((lat, lon), site.offset_to_latlon(site.DEMO_HOME, tel.north, tel.east)) < 2
     w.close()
+
+
+def test_logo_and_icon_are_shown(app, tmp_path, no_network):
+    assert os.path.exists(qt_app.LOGO_PATH) and os.path.exists(qt_app.ICON_PATH)
+    w = _window(tmp_path)
+    assert not w.windowIcon().isNull()
+    logos = [lab for lab in w.findChildren(QtWidgets.QLabel) if lab.toolTip() == "Quorin Technologies"]
+    assert logos and not logos[0].pixmap().isNull()
+    w.close()
+
+
+def test_armed_shown_in_the_mode_caption(app, tmp_path, no_network):
+    w = _window(tmp_path, demo=True)
+    w._tick()
+    assert w.v_mode.text() == "GUIDED (SIM)"
+    assert "ARMED" in w.v_mode.caption.text()
+    w.close()

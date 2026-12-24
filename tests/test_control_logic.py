@@ -1,6 +1,7 @@
 """Kestrel Control logic that needs no display: log parsing, reviews,
 the watch-only guard, demo data and map maths."""
 import io
+import os
 import json
 
 import pytest
@@ -326,3 +327,44 @@ def test_trail_skips_hover_and_caps_length():
     for i in range(1, 6):
         tr.add(i * 2, 0)
     assert len(tr.points) == 3 and tr.points[-1] == (10, 0)
+
+
+def test_default_address_is_the_reconnectable_mavproxy_port():
+    assert link.DEFAULT_ADDRESS == "tcp:127.0.0.1:5770"
+    with open(os.path.join(os.path.dirname(os.path.dirname(__file__)), "start_sim.sh")) as f:
+        assert "--out=tcpin:0.0.0.0:5770" in f.read()      # the sim really offers it
+
+
+def test_silent_connection_is_dropped_with_a_reason(monkeypatch):
+    monkeypatch.setattr(link, "FIRST_HEARTBEAT_S", 0.05)
+    wl = link.WatchLink("tcp:x:1", connect=lambda *a, **k: _FakeConn([]))
+    conn = _FakeConn([])
+    with pytest.raises(ConnectionError, match="no data"):
+        wl._listen(conn)
+
+
+def test_exe_finds_kestrel_inside_wsl(tmp_path, monkeypatch):
+    import control.__main__ as main
+    exe_dir = tmp_path / "dist"
+    exe_dir.mkdir()
+    kdir = tmp_path / "wsl" / "Ubuntu" / "home" / "someone" / "kestrel"
+    kdir.mkdir(parents=True)
+    (kdir / "intrusions.log").write_text("")
+    monkeypatch.setattr(main, "FROZEN", True)
+    monkeypatch.setattr(main, "BASE_DIR", str(exe_dir))
+    monkeypatch.setattr(main, "WSL_ROOTS", (str(tmp_path / "wsl"),))
+    assert main.find_kestrel_dir() == str(kdir)
+    args = main.parse_args([], str(kdir))
+    assert args.log == str(kdir / "intrusions.log") and args.snapshots == str(kdir / "snapshots")
+    assert args.settings == str(exe_dir / "kestrel_control.yaml")     # settings stay per computer
+    assert args.config == str(kdir / "config.yaml")
+    (exe_dir / "config.yaml").write_text("")
+    assert main.parse_args([], str(kdir)).config == str(exe_dir / "config.yaml")  # a local copy wins
+    (exe_dir / "intrusions.log").write_text("")
+    assert main.find_kestrel_dir() == str(exe_dir)                    # evidence next to the exe wins
+
+
+def test_not_frozen_uses_the_repo(monkeypatch):
+    import control.__main__ as main
+    monkeypatch.setattr(main, "FROZEN", False)
+    assert main.find_kestrel_dir() == main.BASE_DIR

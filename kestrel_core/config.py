@@ -98,8 +98,12 @@ def default_camera() -> dict:
 
 
 def default_detection() -> dict:
-    return {"model": "yolo11n.pt", "confidence": 0.5, "confirm_frames": 5,
-            "tracker": "bytetrack.yaml"}
+    # 0.35 catches small, distant people that 0.5 missed; confirm_frames
+    # still filters one-frame false detections before anything is alerted.
+    # The Kestrel tracker keeps IDs through short gaps, so a person who
+    # flickers out of detection isn't re-counted from zero.
+    return {"model": "yolo11n.pt", "confidence": 0.35, "confirm_frames": 3,
+            "tracker": "kestrel_bytetrack.yaml"}
 
 
 def default_ppe() -> dict:

@@ -1,0 +1,11 @@
+# Kestrel's ByteTrack settings (ultralytics' defaults, tuned for a patrol camera).
+# A person seen from the air often drops out of detection for a moment
+# (turning, partly hidden, small in the frame). Keeping lost tracks longer
+# means they come back with the same ID instead of a new, unrated one.
+tracker_type: bytetrack
+track_high_thresh: 0.3    # match confident detections first
+track_low_thresh: 0.1     # then use weak ones to keep existing tracks alive
+new_track_thresh: 0.35    # same as detection.confidence: new people start straight away
+track_buffer: 90          # frames a lost track is kept (default 30)
+match_thresh: 0.8
+fuse_score: True

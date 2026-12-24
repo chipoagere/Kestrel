@@ -317,7 +317,7 @@ def test_no_safe_watch_point_resumes(tmp_path):
     r.cfg.assessment["weights"]["no_ppe"] = 5                 # make them MEDIUM
     r.airborne()
     see(r, {7: (40, 40)})
-    assert r.mission.state in (State.RESUME, State.PATROL)
+    assert r.mission.state in (State.RESUME, State.PATROL, State.SCAN)   # back on its route
     assert "no safe place to watch" in r.text()
 
 
@@ -360,3 +360,51 @@ def test_gimbal_reset_after_investigate(rig):
         rig.tick(0.5)
     assert rig.mission.state in (State.RESUME, State.PATROL)
     assert last_gimbal(rig) == rig.cfg.gimbal_pitch_deg
+
+
+# ---------- every box rated, every alert photographed ----------
+
+def test_people_are_rated_from_their_first_frame_but_not_acted_on(rig):
+    rig.airborne()
+    rig.tick(0.2, {7: (75, 75)})                         # one frame, restricted zone
+    assert rig.mission.assessments[7].level == "MEDIUM"  # the box on screen has a level
+    assert "ALERT" not in rig.text()                     # ...but no alert yet
+    assert rig.mission.state == State.PATROL             # ...and no flying towards it
+    see(rig, {7: (75, 75)}, frames=rig.cfg.detection["confirm_frames"])
+    assert "ALERT MEDIUM" in rig.text() and rig.mission.state == State.INVESTIGATE
+
+
+def test_alert_photo_is_the_frame_the_person_was_in(rig, tmp_path):
+    import numpy as np
+    rig.airborne()
+    frame_with_7 = np.full((24, 32, 3), 50, dtype=np.uint8)
+    frame_without_7 = np.full((24, 32, 3), 200, dtype=np.uint8)
+    sent = []
+    real_alert = rig.alerts.alert
+    rig.alerts.alert = lambda tid, a, where, frame=None, box=None, note="": (
+        sent.append((tid, frame)), real_alert(tid, a, where, frame, box, note))[1]
+
+    def frame(people, img):
+        rig.clock.t += 0.2
+        dets = [Detection(t, (2, 2, 10, 20), 0.9, pos, PPE(False, False)) for t, pos in people.items()]
+        rig.mission.tick([FrameReport(rig.clock.t, dets, img)])
+
+    for _ in range(4):                    # open ground at noon: LOW, no alert
+        frame({7: (50, 5)}, frame_with_7)
+    assert sent == []
+    rig.mission.minute_of_day = lambda: 23 * 60          # night falls: now HIGH
+    frame({8: (5, 50)}, frame_without_7)                  # this frame shows only #8
+    tid, img = next(x for x in sent if x[0] == 7)
+    assert img is frame_with_7                            # #7's photo shows #7
+    assert any(p.name.endswith("_person7_HIGH.jpg") for p in (tmp_path / "snaps").iterdir())
+
+
+def test_evidence_forgotten_with_the_track(rig):
+    import numpy as np
+    rig.airborne()
+    rig.mission.tick([FrameReport(rig.clock.t, [Detection(9, (0, 0, 5, 5), 0.9, (50, 5), PPE())],
+                                  np.zeros((4, 4, 3), dtype=np.uint8))])
+    assert 9 in rig.mission.evidence
+    rig.clock.t += 120
+    rig.tick()
+    assert 9 not in rig.mission.evidence

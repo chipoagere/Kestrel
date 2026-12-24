@@ -1,7 +1,8 @@
-"""Start Kestrel Control:  python -m control  [--demo] [--address tcp:127.0.0.1:5763]"""
+"""Start Kestrel Control:  python -m control  [--demo] [--address tcp:127.0.0.1:5770]"""
 from __future__ import annotations
 
 import argparse
+import glob
 import os
 import sys
 
@@ -9,9 +10,26 @@ from kestrel_core.config import REPO_DIR
 
 from .link import DEFAULT_ADDRESS
 
-# A PyInstaller .exe unpacks itself to a temp folder, so look for
-# config.yaml, intrusions.log and snapshots/ next to the .exe instead.
-BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, "frozen", False) else REPO_DIR
+# A PyInstaller .exe unpacks itself to a temp folder, so its own files
+# (settings) live next to the .exe instead.
+FROZEN = getattr(sys, "frozen", False)
+BASE_DIR = os.path.dirname(sys.executable) if FROZEN else REPO_DIR
+WSL_ROOTS = ("\\\\wsl.localhost", "\\\\wsl$")
+WSL_DISTROS = ("Ubuntu", "Ubuntu-24.04", "Ubuntu-22.04")
+
+
+def find_kestrel_dir() -> str:
+    """Where Kestrel writes its log and photos. From the repo that's the repo.
+    The Windows .exe looks next to itself, then for Kestrel inside WSL, so
+    alerts and photos show up without any setup."""
+    if not FROZEN or os.path.exists(os.path.join(BASE_DIR, "intrusions.log")):
+        return BASE_DIR
+    for root in WSL_ROOTS:
+        for distro in WSL_DISTROS:
+            found = sorted(glob.glob(os.path.join(root, distro, "home", "*", "kestrel", "intrusions.log")))
+            if found:
+                return os.path.dirname(found[0])
+    return BASE_DIR
 
 
 def _latlon(text: str):
@@ -22,18 +40,21 @@ def _latlon(text: str):
         raise argparse.ArgumentTypeError(str(e))
 
 
-def parse_args(argv=None) -> argparse.Namespace:
+def parse_args(argv=None, kestrel_dir: str | None = None) -> argparse.Namespace:
+    kdir = kestrel_dir or BASE_DIR
+    local_config = os.path.join(BASE_DIR, "config.yaml")
     p = argparse.ArgumentParser(prog="kestrel-control",
                                 description="Kestrel Control: watch-only drone monitor.")
     p.add_argument("--demo", action="store_true",
                    help="simulated drone and alerts, clearly labelled; no real data is touched")
     p.add_argument("--address", default=DEFAULT_ADDRESS,
                    help=f"MAVLink address to listen on (default {DEFAULT_ADDRESS})")
-    p.add_argument("--config", default=os.path.join(BASE_DIR, "config.yaml"),
+    p.add_argument("--config", default=local_config if os.path.exists(local_config)
+                   else os.path.join(kdir, "config.yaml"),
                    help="site config with the perimeter and zones")
-    p.add_argument("--log", default=os.path.join(BASE_DIR, "intrusions.log"))
-    p.add_argument("--snapshots", default=os.path.join(BASE_DIR, "snapshots"))
-    p.add_argument("--reviews", default=os.path.join(BASE_DIR, "reviews.jsonl"),
+    p.add_argument("--log", default=os.path.join(kdir, "intrusions.log"))
+    p.add_argument("--snapshots", default=os.path.join(kdir, "snapshots"))
+    p.add_argument("--reviews", default=os.path.join(kdir, "reviews.jsonl"),
                    help="where your Real threat / False alarm answers are saved")
     p.add_argument("--settings", default=os.path.join(BASE_DIR, "kestrel_control.yaml"),
                    help="this computer's display settings: site location, tile source")
@@ -44,7 +65,7 @@ def parse_args(argv=None) -> argparse.Namespace:
 
 
 def main(argv=None) -> int:
-    args = parse_args(argv)
+    args = parse_args(argv, find_kestrel_dir())
     from PySide6.QtWidgets import QApplication
 
     from .qt_app import MainWindow
