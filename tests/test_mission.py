@@ -381,8 +381,8 @@ def test_alert_photo_is_the_frame_the_person_was_in(rig, tmp_path):
     frame_without_7 = np.full((24, 32, 3), 200, dtype=np.uint8)
     sent = []
     real_alert = rig.alerts.alert
-    rig.alerts.alert = lambda tid, a, where, frame=None, box=None, note="": (
-        sent.append((tid, frame)), real_alert(tid, a, where, frame, box, note))[1]
+    rig.alerts.alert = lambda tid, a, where, frame=None, box=None, note="", frame_no=None: (
+        sent.append((tid, frame)), real_alert(tid, a, where, frame, box, note, frame_no))[1]
 
     def frame(people, img):
         rig.clock.t += 0.2
@@ -408,3 +408,37 @@ def test_evidence_forgotten_with_the_track(rig):
     rig.clock.t += 120
     rig.tick()
     assert 9 not in rig.mission.evidence
+
+
+# ---------- what reports need: frame numbers and later positions ----------
+
+def test_alert_lines_carry_the_frame_number(rig, tmp_path):
+    rig.airborne()
+    for i in range(6):
+        rig.clock.t += 0.2
+        det = Detection(7, (0, 0, 10, 20), 0.9, (75, 75), PPE(False, False))
+        rig.mission.tick([FrameReport(rig.clock.t, [det], None, seq=100 + i)])
+    log = (tmp_path / "intrusions.log").read_text()
+    assert "ALERT MEDIUM | person #7" in log
+    line = next(l for l in log.splitlines() if "ALERT MEDIUM" in l)
+    assert "| frame 10" in line                       # the frame #7 was last seen in (100-105)
+
+
+def test_alerted_people_get_a_position_every_few_seconds(rig, tmp_path):
+    from kestrel_core import mission as mission_mod
+    rig.airborne()
+    rig.mission._enter = lambda state: None           # stay put: only the logging matters here
+    see(rig, {7: (75, 75)})                           # alerted
+    t_end = rig.clock.t + 3 * mission_mod.SEEN_EVERY_S + 0.5
+    while rig.clock.t < t_end:
+        rig.tick(0.5, {7: (75, 75)})
+    seen = [l for l in (tmp_path / "intrusions.log").read_text().splitlines() if "| SEEN |" in l]
+    assert len(seen) == 3 and "person #7 | approx 75 m N, 75 m E" in seen[0]
+
+
+def test_low_people_get_no_position_lines(rig, tmp_path):
+    rig.airborne()
+    for _ in range(80):
+        rig.tick(0.5, {4: (50, 5)})                   # open ground at noon: LOW
+    log = tmp_path / "intrusions.log"
+    assert not log.exists() or "SEEN" not in log.read_text()

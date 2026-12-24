@@ -6,7 +6,8 @@ A line looks like:
   | +2 outside working hours; +2 moving fast | snapshot snapshots/x.jpg | For human review: ...
 
 Only ALERT lines become alerts; WARNING lines are kept separately as plain
-text. A malformed line is skipped, never fatal: the log is written by a
+text. Reports also read SESSION lines (a Kestrel run started) and SEEN lines
+(a later position of someone already alerted on); see parse_all. A malformed line is skipped, never fatal: the log is written by a
 program that may have crashed halfway through a line.
 """
 from __future__ import annotations
@@ -20,6 +21,7 @@ _LEVEL_RE = re.compile(r"^ALERT (LOW|MEDIUM|HIGH)$")
 _PERSON_RE = re.compile(r"^person #(\d+)$")
 _POS_RE = re.compile(r"approx (-?\d+(?:\.\d+)?) m N, (-?\d+(?:\.\d+)?) m E")
 _LATLON_RE = re.compile(r"lat (-?\d+(?:\.\d+)?), lon (-?\d+(?:\.\d+)?)")
+_FRAME_RE = re.compile(r"^frame (\d+)$")
 
 
 @dataclass
@@ -34,6 +36,7 @@ class Alert:
     north_east: tuple[float, float] | None = None
     lat_lon: tuple[float, float] | None = None
     simulated: bool = False
+    frame_no: int | None = None            # camera frame, logged since reports were added
 
     @property
     def key(self) -> str:
@@ -48,13 +51,66 @@ class Warning_:
     text: str
 
 
-def parse_line(line: str) -> Alert | Warning_ | None:
+@dataclass
+class SessionMark:
+    """A Kestrel run started. text is the rest of the line (config, source, link)."""
+    stamp: str
+    text: str
+
+    @property
+    def source(self) -> str:
+        m = re.search(r"\bsource (\w+)", self.text)
+        return m.group(1) if m else "unknown"
+
+
+@dataclass
+class Sighting:
+    """A later position of someone already alerted on."""
+    stamp: str
+    person: int
+    where: str
+    north_east: tuple[float, float] | None = None
+    lat_lon: tuple[float, float] | None = None
+
+
+@dataclass
+class LogData:
+    """Everything in the log that reports use, in file order."""
+    alerts: list[Alert] = field(default_factory=list)
+    warnings: list[Warning_] = field(default_factory=list)
+    sessions: list[SessionMark] = field(default_factory=list)
+    sightings: list[Sighting] = field(default_factory=list)
+    order: list[object] = field(default_factory=list)    # all of the above, as written
+
+    def add(self, item) -> None:
+        bucket = {Alert: self.alerts, Warning_: self.warnings, SessionMark: self.sessions,
+                  Sighting: self.sightings}.get(type(item))
+        if bucket is not None:
+            bucket.append(item)
+            self.order.append(item)
+
+
+def _positions(where: str):
+    pos, ll = _POS_RE.search(where), _LATLON_RE.search(where)
+    return ((float(pos.group(1)), float(pos.group(2))) if pos else None,
+            (float(ll.group(1)), float(ll.group(2))) if ll else None)
+
+
+def parse_line(line: str) -> Alert | Warning_ | SessionMark | Sighting | None:
     parts = [p.strip() for p in line.rstrip("\n").split(" | ")]
     if len(parts) < 2:
         return None
     stamp, kind = parts[0], parts[1]
     if kind == "WARNING":
         return Warning_(stamp, " | ".join(parts[2:]))
+    if kind == "SESSION":
+        return SessionMark(stamp, " | ".join(parts[3:] if parts[2:3] == ["started"] else parts[2:]))
+    if kind == "SEEN":
+        p = _PERSON_RE.match(parts[2]) if len(parts) >= 4 else None
+        if not p:
+            return None
+        ne, ll = _positions(parts[3])
+        return Sighting(stamp, int(p.group(1)), parts[3], ne, ll)
     m = _LEVEL_RE.match(kind)
     if not m or len(parts) < 5:
         return None
@@ -65,16 +121,14 @@ def parse_line(line: str) -> Alert | Warning_ | None:
     alert = Alert(stamp=stamp, level=m.group(1), person=int(p.group(1)),
                   where=parts[3], reasons=reasons)
     for extra in parts[5:]:
+        fm = _FRAME_RE.match(extra)
         if extra.startswith("snapshot "):
             alert.snapshot = extra[len("snapshot "):].strip()
+        elif fm:
+            alert.frame_no = int(fm.group(1))
         elif not extra.startswith(HUMAN_NOTE_PREFIX):
             alert.notes.append(extra)
-    pos = _POS_RE.search(alert.where)
-    if pos:
-        alert.north_east = (float(pos.group(1)), float(pos.group(2)))
-    ll = _LATLON_RE.search(alert.where)
-    if ll:
-        alert.lat_lon = (float(ll.group(1)), float(ll.group(2)))
+    alert.north_east, alert.lat_lon = _positions(alert.where)
     return alert
 
 
@@ -87,6 +141,15 @@ def parse_lines(lines) -> tuple[list[Alert], list[Warning_]]:
         elif isinstance(item, Warning_):
             warnings.append(item)
     return alerts, warnings
+
+
+def parse_all(lines) -> LogData:
+    data = LogData()
+    for line in lines:
+        item = parse_line(line)
+        if item is not None:
+            data.add(item)
+    return data
 
 
 def resolve_snapshot(alert: Alert, base_dir: str, snapshot_dir: str) -> str | None:
@@ -105,22 +168,32 @@ def resolve_snapshot(alert: Alert, base_dir: str, snapshot_dir: str) -> str | No
 
 class LogTail:
     """Re-reads only what was appended since last time. Starts again from the
-    top if the file shrinks (rotated or cleared)."""
+    top if the file shrinks (rotated or cleared). Only ever reads the log."""
 
     def __init__(self, path: str):
         self.path = path
         self._offset = 0
         self._partial = ""
+        self.restarted = False      # True after a read that started again from the top
 
     def read_new(self) -> tuple[list[Alert], list[Warning_]]:
+        return parse_lines(self._new_lines())
+
+    def read_new_all(self) -> LogData:
+        """Like read_new, with sessions and sightings too (for reports)."""
+        return parse_all(self._new_lines())
+
+    def _new_lines(self) -> list[str]:
+        self.restarted = False
         try:
             size = os.path.getsize(self.path)
         except OSError:
-            return [], []
+            return []
         if size < self._offset:
             self._offset, self._partial = 0, ""
+            self.restarted = True
         if size == self._offset:
-            return [], []
+            return []
         with open(self.path, encoding="utf-8", errors="replace") as f:
             f.seek(self._offset)
             chunk = f.read()
@@ -128,4 +201,4 @@ class LogTail:
         text = self._partial + chunk
         lines = text.split("\n")
         self._partial = lines.pop()  # an unfinished last line waits for the rest
-        return parse_lines(lines)
+        return lines

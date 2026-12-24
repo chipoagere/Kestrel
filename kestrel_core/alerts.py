@@ -51,8 +51,22 @@ class Alerts:
 
     # ---------- alerts with evidence ----------
 
-    def alert(self, track_id: int, assessment, where: str, frame=None, box=None, note: str = "") -> str | None:
-        """Log an alert line; save a snapshot if there's a frame. Returns its path."""
+    def session(self, note: str) -> None:
+        """Mark the start of a Kestrel run, so reports can tell runs apart."""
+        line = f"{_stamp()} | SESSION | started | {note}"
+        self.out(line)
+        self._append(line)
+
+    def seen(self, track_id: int, where: str) -> None:
+        """A position for someone already alerted on, so reports can show
+        where they went. Log only: not printed, to keep the console readable."""
+        self._append(f"{_stamp()} | SEEN | person #{track_id} | {where}")
+
+    def alert(self, track_id: int, assessment, where: str, frame=None, box=None, note: str = "",
+              frame_no: int | None = None) -> str | None:
+        """Log an alert line; save a snapshot if there's a frame. Returns its path.
+        frame_no identifies the camera frame, so two people alerted from the
+        same frame can be told apart from one person seen twice."""
         snap = None
         if frame is not None:
             snap = self.snapshot(frame, track_id, assessment.level, box)
@@ -60,6 +74,8 @@ class Alerts:
                  "; ".join(assessment.reasons)]
         if note:
             parts.append(note)
+        if frame_no is not None:
+            parts.append(f"frame {frame_no}")
         if snap:
             parts.append(f"snapshot {snap}")
         parts.append(HUMAN_NOTE)

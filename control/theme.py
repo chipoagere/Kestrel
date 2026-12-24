@@ -118,5 +118,13 @@ QSplitter::handle {{ background: {C['bg']}; }}
 QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {C['border']}; border-radius: 3px; min-height: 24px; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QDateTimeEdit, QComboBox {{ background: {C['panel']}; border: 1px solid {C['border']}; border-radius: 8px;
+            padding: 4px 10px; color: {C['text']}; min-height: 22px; }}
+QDateTimeEdit:hover, QComboBox:hover {{ border-color: {C['muted']}; }}
+QComboBox::drop-down, QDateTimeEdit::drop-down {{ border: none; width: 18px; }}
+QComboBox QAbstractItemView {{ background: {C['panel']}; border: 1px solid {C['border']};
+            selection-background-color: {C['bg']}; color: {C['text']}; }}
+QCalendarWidget QWidget {{ background: {C['panel']}; color: {C['text']}; }}
+QScrollBar:horizontal {{ height: 0; }}
 QToolTip {{ background: {C['panel']}; color: {C['text']}; border: 1px solid {C['border']}; }}
 """

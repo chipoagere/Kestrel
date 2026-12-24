@@ -17,3 +17,6 @@ dist/
 # Kestrel Control settings: holds the site's location.
 kestrel_control.yaml
 kestrel_control.yaml.tmp
+# Exported reports: hold the site's incidents, photos and positions.
+kestrel_report_*.pdf
+kestrel_report_*.csv

@@ -52,6 +52,7 @@ class FrameReport:
     t: float                    # monotonic time the frame was read
     detections: list[Detection]
     frame: object = None        # BGR image with boxes drawn
+    seq: int | None = None      # frame number since start, None when unknown
 
 
 class Perception(threading.Thread):
@@ -65,6 +66,9 @@ class Perception(threading.Thread):
         self.last_frame_time = 0.0
         self.latest_frame = None         # for the on-screen window
         self.latest_report = None        # frame + its detections, kept together for the window
+        # Frame numbers keep counting across camera reconnects, so they stay
+        # unique for the whole run.
+        self._seq_base = 0
 
     def stop(self) -> None:
         self._stop.set()
@@ -95,6 +99,7 @@ class Perception(threading.Thread):
                                f"{self.cfg.camera['udp_port']}?)")
         self.log("Camera connected; AI watching")
         cam = None
+        seq = 0
         no_frame_since = time.monotonic()
         try:
             while not self._stop.is_set():
@@ -109,11 +114,14 @@ class Perception(threading.Thread):
                 if cam is None:
                     cam = CameraModel(frame.shape[1], frame.shape[0], self.cfg.camera["hfov_deg"])
                 report = self._process(model, ppe, frame, pose, cam, now)
+                seq += 1
+                report.seq = self._seq_base + seq
                 self.last_frame_time = now
                 self.latest_frame = report.frame
                 self.latest_report = report
                 self._publish(report)
         finally:
+            self._seq_base += seq
             cap.release()
 
     def _process(self, model, ppe, frame, pose, cam, now) -> FrameReport:

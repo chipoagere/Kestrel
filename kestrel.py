@@ -15,6 +15,7 @@ charge: Ctrl+C and q send it home, and a crash in the mission code
 commands RTL and keeps watching until it has landed.
 """
 import argparse
+import os
 import queue
 import signal
 import sys
@@ -84,8 +85,17 @@ class Window:
                 pass
 
 
-def fly(cfg, show_window: bool) -> int:
+def session_note(config_path: str, cfg) -> str:
+    """One line describing this run for the log. 'simulator' when the
+    simulator's config is in use, so reports mark its alerts SIMULATED."""
+    sim = os.path.basename(os.path.dirname(os.path.abspath(config_path))) == "sim" \
+        or "sim" in os.path.basename(config_path).lower()
+    return f"config {config_path} | source {'simulator' if sim else 'drone'} | link {cfg.connection}"
+
+
+def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     alerts = Alerts()
+    alerts.session(session_note(config_path, cfg))
     flight = Flight(cfg.connection, SafetyGate(cfg), log=alerts.info)
     try:
         flight.connect()
@@ -203,7 +213,7 @@ def main() -> int:
         except (KeyboardInterrupt, EOFError):
             print("\nNot flying.")
             return 0
-    return fly(cfg, show_window=not args.no_window)
+    return fly(cfg, show_window=not args.no_window, config_path=args.config)
 
 
 if __name__ == "__main__":

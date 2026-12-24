@@ -45,6 +45,7 @@ RESUME_TIMEOUT_S = 120
 REPLAN_MOVE_M = 3.0            # person moved this far: pick a new watch point
 POINT_EVERY_S = 0.5            # how often to re-aim the gimbal
 TRACK_FORGET_S = 60
+SEEN_EVERY_S = 5.0             # position line for alerted people still in view
 RECENT_S = 3.0                 # a person seen this recently is "present"
 BATTERY_STALE_S = 10
 POSITION_STALE_S = 5
@@ -83,6 +84,8 @@ class Mission:
         # The last frame each person was actually in, so every alert's photo
         # shows that person, not whatever the camera sees right now.
         self.evidence: dict[int, object] = {}
+        self.evidence_seq: dict[int, int | None] = {}
+        self._last_seen_log: dict[int, float] = {}
         self.assessments = {}
         self.alerted: dict[int, str] = {}
         self.last_report = None
@@ -186,6 +189,7 @@ class Mission:
             h = self.tracks.setdefault(d.track_id, TrackHistory(d.track_id))
             h.add(Sighting(report.t, d.ground, d.ppe))
             self.boxes[d.track_id] = d.box
+            self.evidence_seq[d.track_id] = getattr(report, "seq", None)
             if report.frame is not None:
                 self.evidence[d.track_id] = report.frame
         if self.state == State.OBSERVE and report.frame is not None:
@@ -195,7 +199,8 @@ class Mission:
         for tid in [t for t, h in self.tracks.items() if now - h.last_seen > TRACK_FORGET_S]:
             if tid == self.target_id and self.state in (State.INVESTIGATE, State.OBSERVE):
                 continue
-            for d in (self.tracks, self.boxes, self.evidence, self.assessments, self.alerted):
+            for d in (self.tracks, self.boxes, self.evidence, self.evidence_seq, self.assessments,
+                      self.alerted, self._last_seen_log):
                 d.pop(tid, None)
 
     def _confirmed(self, h: TrackHistory) -> bool:
@@ -221,11 +226,18 @@ class Mission:
                 continue
             prev = self.alerted.get(tid)
             if a.level != "LOW" and (prev is None or RANK[a.level] > RANK[prev]):
-                self.alerts.alert(tid, a, self._where(h), self.evidence.get(tid), self.boxes.get(tid))
+                self.alerts.alert(tid, a, self._where(h), self.evidence.get(tid), self.boxes.get(tid),
+                                  frame_no=self.evidence_seq.get(tid))
                 self.alerted[tid] = a.level
+                self._last_seen_log[tid] = now
             elif prev is None:
                 self.alerts.info(f"person #{tid} seen: {a.explain()}")
                 self.alerted[tid] = a.level
+            elif (prev != "LOW" and h.position is not None and now - h.last_seen <= 1.0
+                    and now - self._last_seen_log.get(tid, -math.inf) >= SEEN_EVERY_S):
+                # Where an alerted person went next, for the reports.
+                self.alerts.seen(tid, self._where(h))
+                self._last_seen_log[tid] = now
 
     def _where(self, h: TrackHistory) -> str:
         if h.position is None:
@@ -373,6 +385,7 @@ class Mission:
             self.alerts.start_clip(self.target_id, (frame.shape[1], frame.shape[0]))
         self.alerts.alert(self.target_id, self.assessments[self.target_id], self._where(h),
                           frame, self.boxes.get(self.target_id),
+                          frame_no=self.evidence_seq.get(self.target_id),
                           note=f"observing for {self.cfg.observe_seconds:g} s")
 
     def _tick_observe(self, tel, now) -> None:

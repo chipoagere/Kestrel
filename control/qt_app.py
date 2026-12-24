@@ -21,11 +21,12 @@ from kestrel_core.config import Config, ConfigError, load
 from . import geo
 from . import settings as settings_mod
 from . import site
-from .alerts_log import Alert, LogTail, resolve_snapshot
+from .alerts_log import Alert, LogData, LogTail, resolve_snapshot
 from .demo import DemoAlerts, DemoDrone
 from .link import DEFAULT_ADDRESS, WatchLink, link_health
 from .qt_globe import GlobeView
 from .qt_map import SiteMap
+from .qt_reports import ReportsView
 from .qt_tiles import TileLayer
 from .reviews import Reviews
 from .theme import COLOURS, LEVEL_COLOURS, mono, sans
@@ -117,6 +118,7 @@ class MainWindow(QMainWindow):
         self.home: tuple[float, float] | None = None
         self.home_source = ""
         self.alerts: dict[str, Alert] = {}
+        self.log_data = LogData()            # everything read from the log, for REPORTS
         self.link: WatchLink | None = None
         self.reviews = Reviews(None if demo else reviews_path)
         self.tail = None if demo else LogTail(log_path)
@@ -139,13 +141,35 @@ class MainWindow(QMainWindow):
             outer.addWidget(self._sim_banner())
         outer.addWidget(self._top_bar(address))
 
-        body = QHBoxLayout()
-        body.setContentsMargins(28, 22, 28, 22)
+        nav = QHBoxLayout()
+        nav.setContentsMargins(28, 18, 28, 0)
+        pages, self.page_buttons = _segmented([("live", "LIVE"), ("reports", "REPORTS")], self.set_page)
+        nav.addWidget(pages)
+        nav.addStretch(1)
+        outer.addLayout(nav)
+
+        live = QWidget()
+        body = QHBoxLayout(live)
+        body.setContentsMargins(28, 16, 28, 22)
         body.setSpacing(22)
         body.addLayout(self._map_column(), 3)
         body.addWidget(self._side_panel(), 1)
-        outer.addLayout(body, 1)
+        self.reports = ReportsView(perimeter=cfg.perimeter, zones=cfg.zones,
+                                   find_photo=lambda a: None if a.simulated else
+                                   resolve_snapshot(a, self.log_dir, self.snapshot_dir),
+                                   reviews=self.reviews, export_dir=self.log_dir, demo=demo)
+        self.reports.open_alert.connect(self._open_alert)
+        self.reports.message.connect(lambda m: self.statusBar().showMessage(m, 15000))
+        reports_page = QWidget()
+        rl = QVBoxLayout(reports_page)
+        rl.setContentsMargins(28, 16, 28, 22)
+        rl.addWidget(self.reports)
+        self.pages = QStackedWidget()
+        self.pages.addWidget(live)
+        self.pages.addWidget(reports_page)
+        outer.addWidget(self.pages, 1)
         self.setCentralWidget(root)
+        self.page_buttons["live"].setChecked(True)
 
         self.map.set_site(cfg.perimeter, cfg.zones)
         cache_dir = cache_dir or default_cache_dir()
@@ -358,6 +382,14 @@ class MainWindow(QMainWindow):
 
     # ---------- views and styles ----------
 
+    def set_page(self, name: str) -> None:
+        self.page_buttons[name].setChecked(True)
+        self.pages.setCurrentIndex(0 if name == "live" else 1)
+
+    def _open_alert(self, key: str) -> None:
+        self.set_page("live")
+        self._select_key(key)
+
     def set_view(self, name: str, fit: bool = False) -> None:
         self.view_buttons[name].setChecked(True)
         self.stack.setCurrentWidget(self.globe if name == "globe" else self.map)
@@ -458,8 +490,12 @@ class MainWindow(QMainWindow):
             t = now - self._t0
             tel = self.demo_drone.at(t)
             self._show_link("\u25cf SIMULATED", COLOURS["text"])
-            for a in self.demo_alerts.due(t):
+            due = self.demo_alerts.due(t)
+            for a in due:
                 self._add_alert(a)
+                self.log_data.add(a)
+            if due:
+                self.reports.set_data(self.log_data)
         elif self.link:
             tel = self.link.telemetry()
             health = link_health(now, tel.t_heartbeat)
@@ -513,9 +549,17 @@ class MainWindow(QMainWindow):
     def _poll_log(self) -> None:
         if not self.tail:
             return
-        alerts, warnings = self.tail.read_new()
+        new = self.tail.read_new_all()
+        if self.tail.restarted:
+            # The log got shorter (rotated or cleared elsewhere): read it afresh.
+            self.log_data = LogData()
+        for item in new.order:
+            self.log_data.add(item)
+        alerts, warnings = new.alerts, new.warnings
         for a in alerts:
             self._add_alert(a)
+        if new.order or self.tail.restarted:
+            self.reports.set_data(self.log_data)
         if alerts and not self.home:
             self._update_home()
         if warnings:
@@ -614,6 +658,7 @@ class MainWindow(QMainWindow):
         self._style_item(item, a)
         self._show_verdict(a)
         self._update_counts()
+        self.reports.refresh()        # review answers feed the REPORTS filters
 
     def _update_counts(self) -> None:
         reviewed = sum(1 for k in self.alerts if self.reviews.get(k))

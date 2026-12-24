@@ -113,6 +113,53 @@ Tiles are cached in `~/.cache/Quorin/Kestrel Control/tiles` on Ubuntu and in
 `%LOCALAPPDATA%\Quorin\Kestrel Control\cache\tiles` on Windows, or
 wherever `--cache` points.
 
+## Reports
+
+The **LIVE / REPORTS** switch under the top bar opens a report built from
+`intrusions.log`. The log is only read: nothing in it is ever changed or
+deleted. The report updates while Kestrel runs, keeping your filters, the
+selected incident and where you had scrolled to.
+
+- **Incidents.** Alerts within 10 m and 2 minutes of each other (chained) are
+  one incident, as are alerts with the same tracker number within 2 minutes.
+  Two people seen in the same camera frame are never put in one incident.
+- **Filters.** Time range, level, zone, review answer (real, false alarm, not
+  reviewed) and session. Review answers come from the LIVE view, so a row's
+  **Review in LIVE view** button takes you there.
+- **Totals and analysis.** A plain-sentence summary built only from counts in
+  the log. Totals by level, zone and hour, and medium and high threats by
+  zone and hour with their scoring reasons. A hotspot map, busiest hours,
+  places with incidents in more than one session, changes between sessions,
+  and a ranked list of what needs attention, with each item's evidence and
+  score.
+- **Movement** for each incident: first and last seen, time observed, path,
+  distance and zones entered. It's labelled stationary, moving, loitering,
+  entering a restricted zone, or *not enough data*. The thresholds are shown
+  in the tab and in the PDF. Kestrel only sees people while the drone is
+  looking, so gaps of more than 30 s are marked "not observed" and never
+  drawn as a path.
+- **What it never does.** Name anyone (tracker numbers are not identities),
+  guess why someone was there, or describe activities.
+- **Export.** PDF (filters, time made, summary, analysis, every incident and
+  its photos) and CSV (one row per alert or position, with the photo file
+  name and whether it was found). Missing photos are flagged. Simulator and
+  demo data is marked SIMULATED. Exported files are named
+  `kestrel_report_*` and are kept out of git, because they hold site data.
+
+Kestrel writes three kinds of line for reports. All are appended, never
+edited:
+
+| Line | Meaning |
+|---|---|
+| `SESSION \| started \| config ... \| source simulator` | A Kestrel run started; `source simulator` when run with `sim/` settings |
+| `... \| frame 1234 \|` on an alert | The camera frame the person was in |
+| `SEEN \| person #12 \| approx ...` | Every 5 s, where someone already alerted on is now |
+
+Older logs without these still work. Sessions are split at Kestrel's
+"exiting" line or a 30-minute gap. Two alerts in the same second count as the
+same frame. Positions at ArduPilot's simulator start point are marked
+SIMULATED.
+
 ## Building a Windows .exe (later)
 
 Build on a Windows PC; PyInstaller can't cross-build from Linux.

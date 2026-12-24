@@ -278,3 +278,102 @@ def test_armed_shown_in_the_mode_caption(app, tmp_path, no_network):
     assert w.v_mode.text() == "GUIDED (SIM)"
     assert "ARMED" in w.v_mode.caption.text()
     w.close()
+
+
+# ---------- REPORTS tab ----------
+
+def _alert_line(t, person, n, e, level="MEDIUM"):
+    return (f"2026-12-24 {t} | ALERT {level} | person #{person} | approx {n} m N, {e} m E of home | "
+            f"+2 at night | snapshot snapshots/{person}.jpg | For human review: Kestrel only observes and records.\n")
+
+
+def test_reports_tab_updates_live_and_keeps_filters_scroll_and_selection(app, tmp_path, no_network):
+    log = tmp_path / "intrusions.log"
+    log.write_text("".join(_alert_line(f"10:{m:02d}:00", m, m * 20, 0, "HIGH" if m % 2 else "MEDIUM")
+                           for m in range(0, 50, 3)))
+    w = _window(tmp_path)
+    w.resize(1500, 900)
+    w.show()
+    w.set_page("reports")
+    app.processEvents()
+    r = w.reports
+    assert r.table.rowCount() == 17
+    r.f_levels["MEDIUM"].click()                           # HIGH (and LOW) only
+    assert r.table.rowCount() == 8
+    r.select_incident(r.report.incidents[2].number)
+    chosen = r.selected_id
+    bar = r.scroll.verticalScrollBar()
+    bar.setValue(bar.maximum() // 2)
+    before = bar.value()
+    assert before > 0
+
+    with open(log, "a") as f:                               # Kestrel writes a new HIGH alert
+        f.write(_alert_line("11:30:00", 99, 500, 0, "HIGH"))
+    w._poll_log()
+    app.processEvents()
+    assert r.table.rowCount() == 9                          # it appears straight away...
+    assert not r.f_levels["MEDIUM"].isChecked()             # ...the filter is kept...
+    assert r.selected_id == chosen                          # ...so is the selection...
+    assert bar.value() == before                            # ...and the scroll position
+    assert r.d_title.text().startswith("Incident")
+    w.close()
+
+
+def test_reports_review_answers_feed_the_filter(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text(_alert_line("10:00:00", 1, 0, 0) + _alert_line("10:30:00", 2, 0, 0))
+    w = _window(tmp_path)
+    w.show()
+    w.set_page("reports")
+    r = w.reports
+    r.f_reviews["not reviewed"].click()
+    r.f_reviews["false"].click()                            # real threats only
+    assert r.table.rowCount() == 0
+    w.set_page("live")
+    w.btn_real.click()                                      # newest alert marked real
+    w.set_page("reports")
+    app.processEvents()
+    assert r.table.rowCount() == 1
+    w.close()
+
+
+def test_reports_open_alert_in_live_view(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text(_alert_line("10:00:00", 1, 0, 0) + _alert_line("10:30:00", 2, 0, 0))
+    w = _window(tmp_path)
+    w.show()
+    w.set_page("reports")
+    r = w.reports
+    r.select_incident(1)
+    r.d_open.click()
+    assert w.pages.currentIndex() == 0
+    assert "#1" in w.list.currentItem().text()
+    w.close()
+
+
+def test_reports_demo_is_marked_simulated(app, tmp_path, no_network):
+    w = _window(tmp_path, demo=True)
+    w.show()
+    w._t0 -= 300                                            # five minutes of demo alerts
+    w._tick()
+    w.set_page("reports")
+    app.processEvents()
+    r = w.reports
+    assert r.table.rowCount() > 0
+    assert r.sim_banner.isVisible() and "SIMULATED" in r.sim_banner.text()
+    assert "SIM" in r.table.item(0, 4).text()
+    w.close()
+
+
+def test_reports_export_never_touches_the_log(app, tmp_path, no_network):
+    log = tmp_path / "intrusions.log"
+    log.write_text(_alert_line("10:00:00", 1, 0, 0) + _alert_line("10:00:30", 2, 3, 0))
+    before = log.read_bytes()
+    w = _window(tmp_path)
+    w.show()
+    w.set_page("reports")
+    msg = w.reports.export_to("pdf", str(tmp_path / "out.pdf"))
+    assert "1 incidents" in msg and (tmp_path / "out.pdf").read_bytes()[:4] == b"%PDF"
+    msg = w.reports.export_to("csv", str(tmp_path / "out.csv"))
+    assert "2 rows" in msg
+    assert log.read_bytes() == before
+    assert w.reports.default_name("pdf").startswith(str(tmp_path))
+    w.close()
