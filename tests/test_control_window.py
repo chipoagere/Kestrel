@@ -377,3 +377,30 @@ def test_reports_export_never_touches_the_log(app, tmp_path, no_network):
     assert log.read_bytes() == before
     assert w.reports.default_name("pdf").startswith(str(tmp_path))
     w.close()
+
+
+def test_refresh_rereads_log_and_answers(app, tmp_path, no_network):
+    log = tmp_path / "intrusions.log"
+    log.write_text(OLDER + LINE)
+    w = _window(tmp_path)
+    assert w.list.count() == 2
+    w._select_key(next(k for k, a in w.alerts.items() if a.level == "MEDIUM"))
+    # An answer saved elsewhere, and the log rewritten, show up after a refresh.
+    key = next(k for k, a in w.alerts.items() if a.level == "MEDIUM")
+    (tmp_path / "reviews.jsonl").write_text(json.dumps({"alert": key, "verdict": "false"}) + "\n")
+    log.write_text(OLDER + LINE + LINE.replace("person #1", "person #2"))
+    w.btn_refresh.click()
+    assert w.list.count() == 3 and len(w.alerts) == 3
+    assert "MEDIUM" in w.list.currentItem().text()        # selection kept
+    assert "FALSE" in w.list.currentItem().text() and w.btn_false.isChecked()
+    assert "1 TO REVIEW" not in w.counts.text() and "3 TOTAL" in w.counts.text()
+    assert len(w.map._pins) == 3
+    assert log.read_text() == OLDER + LINE + LINE.replace("person #1", "person #2")  # only read
+    w.close()
+
+
+def test_refresh_in_demo_reads_nothing(app, tmp_path, no_network):
+    w = _window(tmp_path, demo=True)
+    w.refresh_alerts()
+    assert not (tmp_path / "reviews.jsonl").exists()
+    w.close()

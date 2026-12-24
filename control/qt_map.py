@@ -260,6 +260,12 @@ class SiteMap(QGraphicsView):
         self.scene().addItem(pin)
         self._pins[key] = pin
 
+    def clear_alerts(self) -> None:
+        for pin in self._pins.values():
+            self.scene().removeItem(pin)
+        self._pins.clear()
+        self._selected = None
+
     def select_alert(self, key: str | None) -> None:
         if self._selected in self._pins:
             self._pins[self._selected].set_selected(False)

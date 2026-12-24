@@ -11,7 +11,7 @@ import re
 import time
 
 from PySide6.QtCore import QStandardPaths, Qt, QTimer
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QIcon, QKeySequence, QPixmap, QShortcut
 from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QPushButton,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
@@ -199,6 +199,8 @@ class MainWindow(QMainWindow):
         if not demo:
             self._log_timer.start()
         self._update_counts()
+        for keys in ("F5", "Ctrl+R"):
+            QShortcut(QKeySequence(keys), self, activated=self.refresh_alerts)
 
     # ---------- building the window ----------
 
@@ -328,6 +330,14 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.counts = _label("", mono(7, 400, 112), "cap")
         head.addWidget(self.counts)
+        self.btn_refresh = QPushButton("REFRESH")
+        self.btn_refresh.setObjectName("seg")
+        self.btn_refresh.setFont(mono(7, 500, 118))
+        self.btn_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_refresh.setToolTip("Read the alert log and saved answers again (F5)")
+        self.btn_refresh.clicked.connect(self.refresh_alerts)
+        head.addSpacing(10)
+        head.addWidget(self.btn_refresh)
         c.addLayout(head)
         self.list = QListWidget()
         self.list.setFont(mono(8.5, 400, 104))
@@ -567,6 +577,38 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Kestrel {w.stamp}: {w.text}", 15000)
 
     # ---------- alerts ----------
+
+    def refresh_alerts(self) -> None:
+        """Read everything again from disk: the whole alert log and the saved
+        answers. Keeps the selected alert if it is still there. Only reads."""
+        item = self.list.currentItem()
+        keep = item.data(Qt.UserRole) if item else None
+        if self.demo:
+            # Demo alerts and answers live only in memory: just redraw them.
+            for i in range(self.list.count()):
+                it = self.list.item(i)
+                self._style_item(it, self.alerts[it.data(Qt.UserRole)])
+            self._update_counts()
+            self.statusBar().showMessage("Alerts refreshed (demo: nothing to read from disk)", 8000)
+            return
+        self.reviews = Reviews(self.reviews.path)
+        self.reports.reviews = self.reviews
+        self.tail = LogTail(self.tail.path)
+        self.log_data = LogData()
+        self.alerts.clear()
+        self.map.clear_alerts()
+        self.list.blockSignals(True)
+        self.list.clear()
+        self.list.blockSignals(False)
+        self._poll_log()
+        self.reports.set_data(self.log_data)
+        if keep and keep in self.alerts:
+            self._select_key(keep)
+        elif self.list.count():
+            self.list.setCurrentRow(0)
+        self._show_alert(self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
+        self._update_counts()
+        self.statusBar().showMessage(f"Alerts refreshed: {len(self.alerts)} in the log", 8000)
 
     def _add_alert(self, a: Alert) -> None:
         if a.key in self.alerts:
