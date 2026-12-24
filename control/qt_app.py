@@ -22,6 +22,7 @@ from . import geo
 from . import settings as settings_mod
 from . import site
 from .alerts_log import Alert, LogData, LogTail, resolve_snapshot
+from .cleared import Cleared
 from .demo import DemoAlerts, DemoDrone
 from .link import DEFAULT_ADDRESS, WatchLink, link_health
 from .qt_globe import GlobeView
@@ -124,6 +125,8 @@ class MainWindow(QMainWindow):
         self.log_data = LogData()            # everything read from the log, for REPORTS
         self.link: WatchLink | None = None
         self.reviews = Reviews(None if demo else reviews_path)
+        self.cleared = Cleared(None if demo or not settings_path else
+                               os.path.splitext(settings_path)[0] + "_cleared.txt")
         self.tail = None if demo else LogTail(log_path)
         self._t0 = time.monotonic()
         self._pix = None
@@ -156,7 +159,8 @@ class MainWindow(QMainWindow):
         self.btn_refresh.setObjectName("refresh")
         self.btn_refresh.setFont(mono(9, 600, 112))
         self.btn_refresh.setCursor(Qt.PointingHandCursor)
-        self.btn_refresh.setToolTip("Read the alerts again and look for the drone again (F5)")
+        self.btn_refresh.setToolTip("Clear old alerts from the screen and look for the drone again (F5).\n"
+                                    "Nothing is deleted: SHOW OLD brings them back.")
         self.btn_refresh.clicked.connect(self.refresh)
         nav.addWidget(self.btn_refresh)
         nav.addSpacing(14)
@@ -206,7 +210,6 @@ class MainWindow(QMainWindow):
             if self.list.count():
                 self.list.setCurrentRow(0)   # open on the newest alert
 
-        self._seen_alerts = set(self.alerts)      # REFRESH counts new ones from here
         self._update_home()
         self.set_view("map")
         self.set_style(self.settings.map_style, remember=False)
@@ -348,6 +351,15 @@ class MainWindow(QMainWindow):
         head.addStretch(1)
         self.counts = _label("", mono(7, 400, 112), "cap")
         head.addWidget(self.counts)
+        self.btn_old = QPushButton("SHOW OLD")
+        self.btn_old.setObjectName("seg")
+        self.btn_old.setFont(mono(7, 500, 118))
+        self.btn_old.setCursor(Qt.PointingHandCursor)
+        self.btn_old.setToolTip("Bring back the alerts REFRESH cleared")
+        self.btn_old.clicked.connect(self._show_old)
+        self.btn_old.hide()
+        head.addSpacing(10)
+        head.addWidget(self.btn_old)
         c.addLayout(head)
         self.list = QListWidget()
         self.list.setFont(mono(8.5, 400, 104))
@@ -408,6 +420,9 @@ class MainWindow(QMainWindow):
 
     def _open_alert(self, key: str) -> None:
         self.set_page("live")
+        if key in self.cleared:                   # asked for by name: bring that one back
+            self._save_cleared(self.cleared.remove, {key})
+            self._reload_alerts()
         self._select_key(key)
 
     def set_view(self, name: str, fit: bool = False) -> None:
@@ -446,7 +461,7 @@ class MainWindow(QMainWindow):
             if new is None and self.settings.last_home:
                 new, source = self.settings.last_home, "LAST KNOWN"
             if new is None:
-                new, source = site.home_from_alerts(self.alerts.values()), "FROM ALERTS"
+                new, source = site.home_from_alerts(self.log_data.alerts), "FROM ALERTS"
         if new is None:
             self.site_label.setText("SITE LOCATION UNKNOWN")
             return
@@ -590,7 +605,7 @@ class MainWindow(QMainWindow):
     # ---------- alerts ----------
 
     def refresh(self) -> None:
-        """Read the alerts again and, if the drone's link is down, try it again now.
+        """Clear the old alerts from the screen and, if the drone's link is down, try it again now.
         The result shows beside the button. Nothing is sent to the drone."""
         if self._refresh_t is not None:
             return                                # one already running
@@ -598,7 +613,7 @@ class MainWindow(QMainWindow):
         self.btn_refresh.setText("REFRESHING\u2026")
         self.btn_refresh.setEnabled(False)
         self.btn_refresh.repaint()                # show it before a slow disk read
-        self._refresh_note = self._reread_alerts()
+        self._refresh_note = self._clear_alerts()
         self.refresh_result.setText(self._refresh_note)
         self._refresh_failures = None
         if self.link and link_health(self._refresh_t, self.link.telemetry().t_heartbeat) != "ok":
@@ -626,49 +641,53 @@ class MainWindow(QMainWindow):
         self.btn_refresh.setEnabled(True)
         self.refresh_result.setText(f"{time.strftime('%H:%M')}  \u00b7  {self._refresh_note}  \u00b7  {drone}")
 
-    def _reread_alerts(self) -> str:
-        """Read everything again from disk: the whole alert log and the saved
-        answers. Keeps the selected alert if it is still there. Only reads.
-        Returns what to tell the user."""
-        item = self.list.currentItem()
-        keep = item.data(Qt.UserRole) if item else None
-        if self.demo:
-            # Demo alerts and answers live only in memory: just redraw them.
-            for i in range(self.list.count()):
-                it = self.list.item(i)
-                self._style_item(it, self.alerts[it.data(Qt.UserRole)])
-            self._update_counts()
-            return self._count_new()
-        if not os.path.exists(self.tail.path):
+    def _clear_alerts(self) -> str:
+        """Take the alerts on screen off it and show only newer ones. Hides, never
+        deletes: the log, photos and answers stay on disk, REPORTS still has them
+        and SHOW OLD brings them back. Returns what to tell the user."""
+        if self.tail and not os.path.exists(self.tail.path):
             return "ALERT LOG NOT FOUND"          # keep what is on screen
-        self.reviews = Reviews(self.reviews.path)
-        self.reports.reviews = self.reviews
-        self.tail = LogTail(self.tail.path)
-        self.log_data = LogData()
+        old = set(self.alerts)
+        self._save_cleared(self.cleared.add, old)
+        self.map.clear_trail()
+        self._reload_alerts()                     # anything not yet shown appears now
+        done = f"CLEARED {len(old)} ALERT{'' if len(old) == 1 else 'S'}" if old else "NO OLD ALERTS"
+        return done + (f"  \u00b7  {len(self.alerts)} NEW" if self.alerts else "")
+
+    def _show_old(self) -> None:
+        self._save_cleared(self.cleared.remove, set(self.cleared.keys))
+        self._reload_alerts()
+
+    def _save_cleared(self, change, keys) -> None:
+        try:
+            change(keys)
+        except OSError as e:
+            self.statusBar().showMessage(f"Could not save which alerts are cleared: {e}", 15000)
+
+    def _reload_alerts(self) -> None:
+        """Read the log and saved answers again and rebuild the live list."""
         self.alerts.clear()
         self.map.clear_alerts()
         self.list.blockSignals(True)
         self.list.clear()
         self.list.blockSignals(False)
-        self._poll_log()
-        self.reports.set_data(self.log_data)
-        if keep and keep in self.alerts:
-            self._select_key(keep)
-        elif self.list.count():
+        if self.demo:                             # demo alerts live only in memory
+            for a in self.log_data.alerts:
+                self._add_alert(a)
+        else:
+            self.reviews = Reviews(self.reviews.path)
+            self.reports.reviews = self.reviews
+            self.tail = LogTail(self.tail.path)
+            self.log_data = LogData()
+            self._poll_log()
+            self.reports.set_data(self.log_data)
+        if self.list.count():
             self.list.setCurrentRow(0)
         self._show_alert(self.list.currentItem().data(Qt.UserRole) if self.list.currentItem() else None)
         self._update_counts()
-        return self._count_new()
-
-    def _count_new(self) -> str:
-        """New since the last refresh (or since opening): alerts also arrive on
-        their own every second, so counting from the click would always say 0."""
-        new = len(self.alerts.keys() - self._seen_alerts)
-        self._seen_alerts = set(self.alerts)
-        return f"{new} NEW ALERT{'' if new == 1 else 'S'}" if new else "ALERTS UP TO DATE"
 
     def _add_alert(self, a: Alert) -> None:
-        if a.key in self.alerts:
+        if a.key in self.alerts or a.key in self.cleared:
             return
         self.alerts[a.key] = a
         item = QListWidgetItem()
@@ -760,6 +779,7 @@ class MainWindow(QMainWindow):
         self.reports.refresh()        # review answers feed the REPORTS filters
 
     def _update_counts(self) -> None:
+        self.btn_old.setVisible(bool(self.cleared.keys))
         reviewed = sum(1 for k in self.alerts if self.reviews.get(k))
         self.counts.setText(f"{len(self.alerts)} TOTAL  \u00b7  {len(self.alerts) - reviewed} TO REVIEW")
 

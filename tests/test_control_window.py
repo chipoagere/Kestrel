@@ -379,23 +379,55 @@ def test_reports_export_never_touches_the_log(app, tmp_path, no_network):
     w.close()
 
 
-def test_refresh_rereads_log_and_answers(app, tmp_path, no_network):
+def test_refresh_clears_old_alerts_but_deletes_nothing(app, tmp_path, no_network):
     log = tmp_path / "intrusions.log"
-    log.write_text(OLDER + LINE)
+    unseen = LINE.replace("person #1", "person #2")
+    older = OLDER.replace("E of home", "E of home (lat -35.363011, lon 149.165538)")
+    log.write_text(older + LINE)
     w = _window(tmp_path)
-    assert w.list.count() == 2
-    w._select_key(next(k for k, a in w.alerts.items() if a.level == "MEDIUM"))
-    # An answer saved elsewhere, and the log rewritten, show up after a refresh.
-    key = next(k for k, a in w.alerts.items() if a.level == "MEDIUM")
-    (tmp_path / "reviews.jsonl").write_text(json.dumps({"alert": key, "verdict": "false"}) + "\n")
-    log.write_text(OLDER + LINE + LINE.replace("person #1", "person #2"))
+    w.btn_real.click()
+    answers = (tmp_path / "reviews.jsonl").read_bytes()
+    log.write_text(older + LINE + unseen)                 # written, but not on screen yet
     w.btn_refresh.click()
-    assert w.list.count() == 3 and len(w.alerts) == 3
-    assert "MEDIUM" in w.list.currentItem().text()        # selection kept
-    assert "FALSE" in w.list.currentItem().text() and w.btn_false.isChecked()
-    assert "1 TO REVIEW" not in w.counts.text() and "3 TOTAL" in w.counts.text()
-    assert len(w.map._pins) == 3
-    assert log.read_text() == OLDER + LINE + LINE.replace("person #1", "person #2")  # only read
+    assert [a.person for a in w.alerts.values()] == [2]   # never clears what wasn't shown
+    assert len(w.map._pins) == 1 and "CLEARED 2 ALERTS" in w.refresh_result.text()
+    _finish(w, after=qt_app.REFRESH_MAX_S + 1)
+    w.btn_refresh.click()
+    assert w.list.count() == 0 and not w.map._pins and not w.btn_real.isEnabled()
+    assert "0 TOTAL" in w.counts.text() and w.d_level.text() == "No alert selected"
+    assert len(w.log_data.alerts) == 3                    # reports keep it all
+    # Same second as a cleared alert, or a clock set back: still shown.
+    with open(log, "a") as f:
+        f.write(LINE.replace("person #1", "person #3") + LINE.replace("2026-12-15", "2020-01-01"))
+    w._poll_log()
+    assert w.list.count() == 2
+    w.close()
+    w = _window(tmp_path)                                 # still cleared after reopening
+    assert w.list.count() == 2 and not w.btn_old.isHidden()
+    assert w.home                                         # located from a cleared alert
+    w.btn_old.click()
+    assert w.list.count() == 5 and w.btn_old.isHidden()
+    assert log.read_text().startswith(older + LINE + unseen)
+    assert (tmp_path / "reviews.jsonl").read_bytes() == answers
+    w.close()
+
+
+def test_report_can_open_a_cleared_alert(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text(OLDER + LINE)
+    w = _window(tmp_path)
+    key = next(k for k, a in w.alerts.items() if a.level == "MEDIUM")
+    w.refresh()
+    w._open_alert(key)
+    assert list(w.alerts) == [key] and w.btn_real.isEnabled()
+    w.close()
+
+
+def test_refresh_clears_even_if_it_cannot_save(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text(LINE)
+    w = _window(tmp_path)
+    w.cleared.path = str(tmp_path / "missing" / "cleared.txt")
+    w.refresh()
+    assert w.list.count() == 0 and "Could not save" in w.statusBar().currentMessage()
     w.close()
 
 
@@ -417,7 +449,6 @@ def test_refresh_says_what_it_found(app, tmp_path, no_network, monkeypatch):
     retried = []
     monkeypatch.setattr(w.link, "retry", lambda: retried.append(1))
     log.write_text(OLDER + LINE)
-    w._poll_log()                                         # arrived on its own, still counts as new
     w.btn_refresh.click()
     assert retried == [1] and not w.btn_refresh.isEnabled()
     assert "REFRESHING" in w.btn_refresh.text()
@@ -428,10 +459,10 @@ def test_refresh_says_what_it_found(app, tmp_path, no_network, monkeypatch):
     w.link.failures += 1
     _finish(w)
     assert w.btn_refresh.isEnabled() and w.btn_refresh.text() == "REFRESH"
-    assert "1 NEW ALERT " in w.refresh_result.text() and "NO DRONE FOUND" in w.refresh_result.text()
+    assert "CLEARED 1 ALERT " in w.refresh_result.text() and "1 NEW" in w.refresh_result.text() and "NO DRONE FOUND" in w.refresh_result.text()
     w.btn_refresh.click()
     _finish(w, after=qt_app.REFRESH_MAX_S + 1)   # never hangs
-    assert "UP TO DATE" in w.refresh_result.text() and w.btn_refresh.isEnabled()
+    assert "NO DRONE FOUND" in w.refresh_result.text() and w.btn_refresh.isEnabled()
     w.close()
 
 

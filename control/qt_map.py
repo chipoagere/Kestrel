@@ -260,6 +260,11 @@ class SiteMap(QGraphicsView):
         self.scene().addItem(pin)
         self._pins[key] = pin
 
+    def clear_trail(self) -> None:
+        self.trail.clear()
+        for item in self._trail_items:
+            item.setPath(QPainterPath())
+
     def clear_alerts(self) -> None:
         for pin in self._pins.values():
             self.scene().removeItem(pin)

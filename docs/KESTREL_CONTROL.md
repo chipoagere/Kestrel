@@ -64,12 +64,17 @@ answers.
 
 ## Refresh
 
-**REFRESH** (or F5 / Ctrl+R) sits beside LIVE and REPORTS. It reads the alert
-log and your saved answers again and, if the drone's link is down, tries to
-connect again straight away. The result shows beside the button: the time, how
-many alerts are new since the last refresh, and whether a drone was found. A
-working link is left alone, and a link you turned off with **Stop** stays off.
-New alerts also appear on their own every second. It never sends flight commands.
+**REFRESH** (or F5 / Ctrl+R) sits beside LIVE and REPORTS. It clears the alerts
+and the drone's trail from the LIVE screen, so only alerts that arrive from then
+on show, and they stay cleared when the app is reopened. If the drone's link is
+down it also tries to connect again straight away. The result shows beside the
+button. A working link is left alone, and a link you turned off with **Stop**
+stays off. It never sends flight commands.
+
+Clearing only hides. `intrusions.log`, the photos and your answers are not
+touched, REPORTS still covers every alert, and **SHOW OLD** above the alert list
+brings the cleared ones back. The list of cleared alerts is kept in
+`kestrel_control_cleared.txt`, next to `kestrel_control.yaml`.
 
 ## Maps
 
