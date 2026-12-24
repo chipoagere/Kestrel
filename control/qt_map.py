@@ -1,25 +1,32 @@
-"""Offline site map: perimeter, zones, home, drone, trail and alert pins.
+"""2D site map: perimeter, zones, home, drone, trail and alert pins, over a
+dark background or satellite imagery.
 
-Scene units are metres (x = east, y = -north). Pens are cosmetic and labels
-ignore the view transform, so lines and text stay crisp at any zoom.
+Scene units are metres (x = east, y = -north). Pens are cosmetic and marks
+ignore the view transform, so they stay crisp at any zoom. Every line gets a
+dark casing underneath so it reads on bright imagery as well as on dark.
 """
 from __future__ import annotations
 
 import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen, QPolygonF
-from PySide6.QtWidgets import (QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem,
-                               QGraphicsPolygonItem, QGraphicsScene, QGraphicsSimpleTextItem,
-                               QGraphicsView)
+from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPen,
+                           QPolygonF)
+from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
 
 from . import geo
-from .theme import COLOURS, LEVEL_COLOURS, ZONE_COLOURS
+from .theme import COLOURS, LEVEL_COLOURS, ZONE_STYLE, mono
+
+CASING = QColor(10, 10, 11, 190)
 
 
-def _pen(colour: str, width: float = 1.5, style=Qt.SolidLine) -> QPen:
+def _pen(colour, width: float = 1.5, style=Qt.SolidLine) -> QPen:
     p = QPen(QColor(colour), width, style)
     p.setCosmetic(True)
+    p.setCapStyle(Qt.RoundCap)
+    p.setJoinStyle(Qt.RoundJoin)
+    if style == Qt.DashLine:
+        p.setDashPattern([4, 3])
     return p
 
 
@@ -27,31 +34,78 @@ def _poly(points) -> QPolygonF:
     return QPolygonF([QPointF(*geo.to_scene(n, e)) for n, e in points])
 
 
-def _label(scene, text, n, e, colour, size=9, bold=False) -> QGraphicsSimpleTextItem:
-    item = scene.addSimpleText(text)
-    f = QFont("DejaVu Sans Mono", size)
-    f.setBold(bold)
-    item.setFont(f)
-    item.setBrush(QColor(colour))
-    item.setPos(*geo.to_scene(n, e))
-    item.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-    item.setZValue(5)
-    return item
+class _Label(QGraphicsItem):
+    """Small uppercase mono label on a dark chip, readable on any background."""
+
+    def __init__(self, text: str, colour: str, size: float = 7.5):
+        super().__init__()
+        self.text = text.upper()
+        self.colour = QColor(colour)
+        self.font = mono(size, 500, 115)
+        fm = QFontMetricsF(self.font)
+        w, h = fm.horizontalAdvance(self.text) + 12, fm.height() + 6
+        self._rect = QRectF(-w / 2, -h / 2, w, h)
+        self.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+        self.setZValue(20)
+
+    def boundingRect(self):
+        return self._rect
+
+    def paint(self, p, *_):
+        p.setRenderHint(QPainter.Antialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(10, 10, 11, 200))
+        p.drawRoundedRect(self._rect, 4, 4)
+        p.setFont(self.font)
+        p.setPen(self.colour)
+        p.drawText(self._rect, Qt.AlignCenter, self.text)
 
 
-class _Pin(QGraphicsEllipseItem):
-    """Alert marker: fixed pixel size, clickable."""
+class _Mark(QGraphicsItem):
+    """Fixed-pixel-size marker: home square, drone chevron or alert pin."""
 
+    def __init__(self, kind: str, level: str = ""):
+        super().__init__()
+        self.kind, self.level = kind, level
+        self.selected = False
+        self.setFlag(QGraphicsItem.ItemIgnoresTransformations)
+        self.setZValue({"home": 15, "pin": 25, "drone": 30}[kind])
+
+    def boundingRect(self):
+        return QRectF(-16, -16, 32, 32)
+
+    def paint(self, p, *_):
+        p.setRenderHint(QPainter.Antialiasing)
+        if self.kind == "home":
+            p.setPen(QPen(CASING, 4))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(QRectF(-5, -5, 10, 10))
+            p.setPen(QPen(QColor(COLOURS["text"]), 1.5))
+            p.drawRect(QRectF(-5, -5, 10, 10))
+        elif self.kind == "drone":
+            chevron = QPolygonF([QPointF(0, -11), QPointF(9, 7), QPointF(0, 2), QPointF(-9, 7)])
+            p.setPen(QPen(CASING, 3.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.setBrush(QColor(COLOURS["text"]))
+            p.drawPolygon(chevron)
+        else:
+            ring = QColor(COLOURS["alert"]) if self.level in ("HIGH", "MEDIUM") else QColor(COLOURS["muted"])
+            r = 13 if self.selected else 10
+            p.setPen(QPen(CASING, 4))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(0, 0), r, r)
+            p.setPen(QPen(ring, 1.6 if not self.selected else 2.4))
+            p.drawEllipse(QPointF(0, 0), r, r)
+            p.setPen(QPen(CASING, 1.5))
+            p.setBrush(QColor(LEVEL_COLOURS.get(self.level, COLOURS["text"])))
+            p.drawEllipse(QPointF(0, 0), 5, 5)
+
+
+class _Pin(_Mark):
     def __init__(self, key, level, n, e, on_click):
-        super().__init__(-6, -6, 12, 12)
+        super().__init__("pin", level)
         self.key = key
         self._on_click = on_click
-        colour = QColor(LEVEL_COLOURS.get(level, "#ffffff"))
-        self.setBrush(QBrush(colour))
-        self.setPen(_pen(COLOURS["bg"], 2))
         self.setPos(*geo.to_scene(n, e))
-        self.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        self.setZValue(8)
         self.setCursor(Qt.PointingHandCursor)
         self.setToolTip(f"{level} alert")
 
@@ -60,30 +114,38 @@ class _Pin(QGraphicsEllipseItem):
         event.accept()
 
     def set_selected(self, on: bool) -> None:
-        self.setPen(_pen(COLOURS["text"] if on else COLOURS["bg"], 3 if on else 2))
-        self.setScale(1.5 if on else 1.0)
+        self.selected = on
+        self.update()
 
 
 class SiteMap(QGraphicsView):
     alert_clicked = Signal(str)
+    view_changed = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setScene(QGraphicsScene(self))
-        self.setRenderHint(QPainter.Antialiasing)
-        self.setBackgroundBrush(QColor(COLOURS["map_bg"]))
+        self.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        self.setBackgroundBrush(QColor(COLOURS["panel"]))
         self.setFrameShape(QGraphicsView.NoFrame)
         self.setDragMode(QGraphicsView.ScrollHandDrag)
         self.setTransformationAnchor(QGraphicsView.AnchorUnderMouse)
+        self.setViewportUpdateMode(QGraphicsView.FullViewportUpdate)  # overlays are in view coords
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.style_name = "dark"
+        self.credit = ""
+        self.corner_colour = QColor(COLOURS["bg"])
         self._site_rect = QRectF(-20, -20, 40, 40)
         self._user_zoomed = False
         self._pins: dict[str, _Pin] = {}
         self._selected: str | None = None
+        self.zone_items: dict[str, QGraphicsItem] = {}
+        self._grid: list[QGraphicsItem] = []
+        self._dim = None
         self.trail = geo.Trail()
-        self._trail_item: QGraphicsPathItem | None = None
-        self._drone: QGraphicsPolygonItem | None = None
+        self._trail_items = []
+        self._drone: _Mark | None = None
 
     # ---------- site ----------
 
@@ -91,65 +153,86 @@ class SiteMap(QGraphicsView):
         sc = self.scene()
         sc.clear()
         self._pins.clear()
-        self._trail_item = self._drone = None
+        self.zone_items.clear()
+        self._grid.clear()
         all_pts = list(perimeter) + [p for z in zones for p in z.points]
         x, y, w, h = geo.bounds(all_pts, margin=15)
         self._site_rect = QRectF(x, y, w, h)
+        span = max(w, h)
+        sc.setSceneRect(self._site_rect.adjusted(-8 * span, -8 * span, 8 * span, 8 * span))
         self._draw_grid(x, y, w, h)
 
+        # Dims satellite imagery a little so the drawing stays the loudest thing.
+        big = sc.sceneRect()
+        self._dim = sc.addRect(big, QPen(Qt.NoPen), QBrush(QColor(10, 10, 11, 80)))
+        self._dim.setZValue(-1)
+        self._dim.setVisible(self.style_name == "satellite")
+
         for z in zones:
-            colour = QColor(ZONE_COLOURS.get(z.kind, "#888888"))
-            fill = QColor(colour)
-            fill.setAlpha(45)
-            item = sc.addPolygon(_poly(z.points), _pen(colour.name(), 1.2, Qt.DashLine), QBrush(fill))
-            item.setZValue(1)
+            outline, fill_hex, alpha, dashed = ZONE_STYLE.get(z.kind, (COLOURS["muted"], COLOURS["text"], 20, True))
+            fill = QColor(fill_hex)
+            fill.setAlpha(alpha)
+            casing = sc.addPolygon(_poly(z.points), _pen(CASING, 4), QBrush(Qt.NoBrush))
+            casing.setZValue(1)
+            item = sc.addPolygon(_poly(z.points), _pen(outline, 1.3, Qt.DashLine if dashed else Qt.SolidLine),
+                                 QBrush(fill))
+            item.setZValue(2)
             cn = sum(p[0] for p in z.points) / len(z.points)
             ce = sum(p[1] for p in z.points) / len(z.points)
-            _label(sc, z.name.upper(), cn, ce, colour.name(), 8)
+            label = _Label(z.name, outline if z.kind != "work_area" else COLOURS["text"])
+            label.setPos(*geo.to_scene(cn, ce))
+            sc.addItem(label)
+            self.zone_items[z.name] = item
 
         if len(perimeter) >= 3:
-            item = sc.addPolygon(_poly(perimeter), _pen(COLOURS["perimeter"], 2.2), QBrush(Qt.NoBrush))
-            item.setZValue(2)
-            for n, e in perimeter:
-                dot = sc.addEllipse(-3, -3, 6, 6, _pen(COLOURS["perimeter"], 1), QBrush(QColor(COLOURS["perimeter"])))
-                dot.setPos(*geo.to_scene(n, e))
-                dot.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-                dot.setZValue(3)
+            sc.addPolygon(_poly(perimeter), _pen(CASING, 5), QBrush(Qt.NoBrush)).setZValue(5)
+            fence = sc.addPolygon(_poly(perimeter), _pen(COLOURS["text"], 1.8, Qt.DashLine), QBrush(Qt.NoBrush))
+            fence.setZValue(6)
+            self.perimeter_item = fence
 
-        home = sc.addRect(-5, -5, 10, 10, _pen(COLOURS["text"], 1.5), QBrush(Qt.NoBrush))
-        home.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        home.setZValue(4)
-        _label(sc, " HOME", 0, 0, COLOURS["muted"], 8)
+        home = _Mark("home")
+        sc.addItem(home)
 
-        self._trail_item = sc.addPath(QPainterPath(), _pen(COLOURS["trail"], 1.6))
-        self._trail_item.setZValue(6)
-        self._drone = QGraphicsPolygonItem(QPolygonF([QPointF(0, -11), QPointF(7, 8),
-                                                       QPointF(0, 4), QPointF(-7, 8)]))
-        self._drone.setBrush(QBrush(QColor(COLOURS["drone"])))
-        self._drone.setPen(_pen(COLOURS["bg"], 1.5))
-        self._drone.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        self._drone.setZValue(10)
+        trail_casing = sc.addPath(QPainterPath(), _pen(CASING, 4))
+        trail_casing.setZValue(9)
+        trail = sc.addPath(QPainterPath(), _pen(COLOURS["muted"], 1.6))
+        trail.setZValue(10)
+        self._trail_items = [trail_casing, trail]
+        self._drone = _Mark("drone")
         self._drone.setVisible(False)
         sc.addItem(self._drone)
         self.trail.clear()
-        sc.setSceneRect(self._site_rect.adjusted(-w, -h, w, h))
         self.fit()
 
     def _draw_grid(self, x, y, w, h) -> None:
         sc = self.scene()
         step = geo.grid_step(max(w, h))
         pen = _pen(COLOURS["grid"], 1)
-        gx0, gx1 = math.floor((x - w) / step) * step, math.ceil((x + 2 * w) / step) * step
-        gy0, gy1 = math.floor((y - h) / step) * step, math.ceil((y + 2 * h) / step) * step
+        r = sc.sceneRect()
+        gx0, gx1 = math.floor(r.left() / step) * step, math.ceil(r.right() / step) * step
+        gy0, gy1 = math.floor(r.top() / step) * step, math.ceil(r.bottom() / step) * step
         v = gx0
         while v <= gx1:
-            sc.addLine(v, gy0, v, gy1, pen).setZValue(0)
+            self._grid.append(sc.addLine(v, gy0, v, gy1, pen))
             v += step
         v = gy0
         while v <= gy1:
-            sc.addLine(gx0, v, gx1, v, pen).setZValue(0)
+            self._grid.append(sc.addLine(gx0, v, gx1, v, pen))
             v += step
-        _label(sc, f"grid {step:g} m   N\u2191", -y, x, COLOURS["muted"], 8)
+        for item in self._grid:
+            item.setZValue(-2)
+            item.setVisible(self.style_name == "dark")
+
+    # ---------- style ----------
+
+    def set_style(self, name: str, credit: str = "") -> None:
+        self.style_name = name
+        self.credit = credit if name == "satellite" else ""
+        for item in self._grid:
+            item.setVisible(name == "dark")
+        if self._dim is not None:
+            self._dim.setVisible(name == "satellite")
+        self.viewport().update()
 
     # ---------- live items ----------
 
@@ -161,13 +244,14 @@ class SiteMap(QGraphicsView):
             return
         self._drone.setPos(*geo.to_scene(north, east))
         self._drone.setRotation(heading_deg)  # Qt rotates clockwise, like compass headings
-        if self.trail.add(north, east) and self._trail_item is not None:
+        if self.trail.add(north, east) and self._trail_items:
             path = QPainterPath()
             pts = list(self.trail.points)
             path.moveTo(*geo.to_scene(*pts[0]))
             for p in pts[1:]:
                 path.lineTo(*geo.to_scene(*p))
-            self._trail_item.setPath(path)
+            for item in self._trail_items:
+                item.setPath(path)
 
     def add_alert(self, key: str, level: str, north_east) -> None:
         if north_east is None or key in self._pins:
@@ -189,16 +273,82 @@ class SiteMap(QGraphicsView):
         self._user_zoomed = False
         self.resetTransform()
         self.fitInView(self._site_rect, Qt.KeepAspectRatio)
+        self.view_changed.emit()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         if not self._user_zoomed:
             self.fitInView(self._site_rect, Qt.KeepAspectRatio)
+        self.view_changed.emit()
 
     def wheelEvent(self, event):
         factor = 1.2 if event.angleDelta().y() > 0 else 1 / 1.2
-        self.scale(factor, factor)
-        self._user_zoomed = True
+        new_scale = self.transform().m11() * factor
+        if 0.02 <= new_scale <= 200:          # metres-per-pixel limits
+            self.scale(factor, factor)
+            self._user_zoomed = True
+            self.view_changed.emit()
+
+    def scrollContentsBy(self, dx, dy):
+        super().scrollContentsBy(dx, dy)
+        self.view_changed.emit()
 
     def mouseDoubleClickEvent(self, event):
         self.fit()
+
+    # ---------- overlays drawn in window pixels ----------
+
+    def drawForeground(self, p: QPainter, rect):
+        p.save()
+        p.resetTransform()
+        p.setRenderHint(QPainter.Antialiasing)
+        vw, vh = self.viewport().width(), self.viewport().height()
+        self._draw_scale_bar(p, vh)
+        if self.credit:
+            f = mono(7, 400, 104)
+            p.setFont(f)
+            fm = QFontMetricsF(f)
+            tw = fm.horizontalAdvance(self.credit)
+            box = QRectF(vw - tw - 26, vh - fm.height() - 18, tw + 14, fm.height() + 8)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(10, 10, 11, 200))
+            p.drawRoundedRect(box, 4, 4)
+            p.setPen(QColor(COLOURS["text"]))
+            p.drawText(box, Qt.AlignCenter, self.credit)
+        paint_card_corners(p, vw, vh, self.corner_colour)
+        p.restore()
+
+    def _draw_scale_bar(self, p: QPainter, vh: int) -> None:
+        px_per_m = self.transform().m11()
+        if px_per_m <= 0:
+            return
+        metres = geo.grid_step(800 / px_per_m)   # a round length near 100 px
+        length = metres * px_per_m
+        x0, y0 = 20, vh - 22
+        p.setPen(QPen(CASING, 4))
+        p.drawLine(QPointF(x0, y0), QPointF(x0 + length, y0))
+        p.setPen(QPen(QColor(COLOURS["text"]), 1.5))
+        p.drawLine(QPointF(x0, y0), QPointF(x0 + length, y0))
+        p.drawLine(QPointF(x0, y0 - 4), QPointF(x0, y0))
+        p.drawLine(QPointF(x0 + length, y0 - 4), QPointF(x0 + length, y0))
+        p.setFont(mono(7, 500, 115))
+        label = f"{metres:g} M" if metres < 1000 else f"{metres / 1000:g} KM"
+        p.setPen(QColor(10, 10, 11, 220))
+        p.drawText(QPointF(x0 + 1, y0 - 7), label)
+        p.setPen(QColor(COLOURS["text"]))
+        p.drawText(QPointF(x0, y0 - 8), label)
+
+
+def paint_card_corners(p: QPainter, w: int, h: int, outside: QColor, radius: float = 12) -> None:
+    """Round a view's corners to match the cards: paint the window colour
+    outside a rounded rectangle, then the card's thin border."""
+    full = QPainterPath()
+    full.addRect(QRectF(0, 0, w, h))
+    rounded = QPainterPath()
+    rounded.addRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), radius, radius)
+    p.setPen(Qt.NoPen)
+    p.setBrush(outside)
+    p.drawPath(full.subtracted(rounded))
+    p.setBrush(Qt.NoBrush)
+    p.setPen(QPen(QColor(COLOURS["border"]), 1))
+    p.drawPath(rounded)

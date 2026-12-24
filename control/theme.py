@@ -1,68 +1,122 @@
-"""Kestrel Control colours and stylesheet: dark command-centre look.
+"""Kestrel Control look, matched to the Kestrel pilot deck.
 
-Deep blue-black panels, one cyan accent for the site and drone, and the
-alert colours reserved for alerts so they always stand out.
+Near-black background, dark rounded cards with thin borders, white text,
+grey secondary text, and red kept for alerts. Archivo for headings and text
+(thin and light), IBM Plex Mono for small uppercase labels and numbers.
+No gradients, no glow. Fonts are bundled, so every computer looks the same.
+
+Fonts are set in code, not in the stylesheet: a stylesheet font rule would
+override every per-widget font (and letter spacing) set below.
 """
+from __future__ import annotations
+
+import glob
+import os
 
 COLOURS = {
-    "bg": "#0a0e14",
-    "panel": "#111720",
-    "panel2": "#161e2a",
-    "border": "#223044",
-    "text": "#d8e1ec",
-    "muted": "#6f8299",
-    "accent": "#38c6e8",
-    "map_bg": "#070b10",
-    "grid": "#142030",
-    "perimeter": "#38c6e8",
-    "trail": "#2a8fb0",
-    "drone": "#f2f6fa",
-    "ok": "#3fcf7f",
-    "warn": "#f0a43a",
-    "bad": "#ef4c4c",
-    "sim": "#f0a43a",
+    "bg": "#0A0A0B",
+    "panel": "#151517",
+    "border": "#34343A",
+    "text": "#F4F4F6",
+    "muted": "#A8A8B0",
+    "alert": "#FF5A4E",
+    # Derived from the above (same hues, different strength), not new colours.
+    "grid": "#202023",
+    "faint": "#6E6E76",
 }
 
-LEVEL_COLOURS = {"LOW": "#3fcf7f", "MEDIUM": "#f0a43a", "HIGH": "#ef4c4c"}
-ZONE_COLOURS = {"work_area": "#3fcf7f", "restricted": "#ef4c4c", "fence_buffer": "#f0a43a"}
+LEVEL_COLOURS = {"LOW": COLOURS["muted"], "MEDIUM": COLOURS["text"], "HIGH": COLOURS["alert"]}
+ZONE_STYLE = {   # (outline, fill, fill alpha 0-255, dashed)
+    "work_area": (COLOURS["muted"], COLOURS["border"], 150, False),
+    "restricted": (COLOURS["alert"], COLOURS["alert"], 40, False),
+    "fence_buffer": (COLOURS["muted"], COLOURS["text"], 18, True),
+}
+
+SANS = "Archivo"
+MONO = "IBM Plex Mono"
+FONT_DIR = os.path.join(os.path.dirname(__file__), "assets", "fonts")
+
+
+_REGISTERED: set[str] = set()
+# Each bundled weight registers as its own family on most systems. Asking
+# for that family by name guarantees the thin and light cuts are used
+# (plain "Archivo" + a weight can fall back to Regular on Windows).
+_WEIGHT_NAMES = {100: "Thin", 200: "ExtraLight", 300: "Light", 500: "Medium", 600: "SemiBold"}
+
+
+def load_fonts() -> list[str]:
+    """Register the bundled fonts with Qt. Returns the family names found."""
+    from PySide6.QtGui import QFontDatabase
+    for path in sorted(glob.glob(os.path.join(FONT_DIR, "*.ttf"))):
+        fid = QFontDatabase.addApplicationFont(path)
+        if fid >= 0:
+            _REGISTERED.update(QFontDatabase.applicationFontFamilies(fid))
+    return sorted(_REGISTERED)
+
+
+def _family(base: str, weight: int) -> str:
+    name = _WEIGHT_NAMES.get(weight)
+    return f"{base} {name}" if name and f"{base} {name}" in _REGISTERED else base
+
+
+def sans(size: float, weight: int = 400, spacing: float = 100.0):
+    from PySide6.QtGui import QFont
+    f = QFont(_family(SANS, weight))
+    f.setPointSizeF(size)
+    f.setWeight(QFont.Weight(weight))
+    if spacing != 100.0:
+        f.setLetterSpacing(QFont.PercentageSpacing, spacing)
+    return f
+
+
+def mono(size: float, weight: int = 400, spacing: float = 112.0):
+    """Small labels and numbers. Wide spacing, as on the deck's gate cards."""
+    from PySide6.QtGui import QFont
+    f = QFont(_family(MONO, weight))
+    f.setStyleHint(QFont.Monospace)
+    f.setPointSizeF(size)
+    f.setWeight(QFont.Weight(weight))
+    f.setLetterSpacing(QFont.PercentageSpacing, spacing)
+    return f
+
 
 C = COLOURS
 STYLESHEET = f"""
-QWidget {{ background: {C['bg']}; color: {C['text']};
-          font-family: "DejaVu Sans", "Segoe UI", sans-serif; font-size: 10pt; }}
-QFrame#topbar {{ background: {C['panel']}; border-bottom: 1px solid {C['border']}; }}
-QFrame#side {{ background: {C['panel']}; border-left: 1px solid {C['border']}; }}
-QFrame#simbanner {{ background: {C['sim']}; }}
-QLabel#simtext {{ background: transparent; color: #1a1205; font-weight: bold; letter-spacing: 2px; }}
-QLabel#brand {{ color: {C['text']}; font-weight: bold; font-size: 12pt; letter-spacing: 3px;
-               background: transparent; }}
-QLabel#cap {{ color: {C['muted']}; font-size: 8pt; letter-spacing: 1px; background: transparent; }}
-QLabel#val {{ font-family: "DejaVu Sans Mono", "Consolas", monospace; font-size: 13pt;
-             font-weight: bold; background: transparent; }}
-QLabel#badge {{ color: {C['accent']}; border: 1px solid {C['accent']}; border-radius: 3px;
-               padding: 2px 6px; font-size: 8pt; font-weight: bold; letter-spacing: 1px;
-               background: transparent; }}
-QLabel#section {{ color: {C['muted']}; font-size: 8pt; font-weight: bold; letter-spacing: 2px;
-                 background: transparent; }}
-QLabel#photo {{ background: {C['map_bg']}; border: 1px solid {C['border']}; color: {C['muted']}; }}
-QLineEdit {{ background: {C['bg']}; border: 1px solid {C['border']}; border-radius: 3px;
-            padding: 4px 6px; font-family: "DejaVu Sans Mono", monospace; }}
+QWidget {{ background: {C['bg']}; color: {C['text']}; }}
+QLabel {{ background: transparent; }}
+QFrame#topbar {{ background: {C['bg']}; border-bottom: 1px solid {C['border']}; }}
+QFrame#card {{ background: {C['panel']}; border: 1px solid {C['border']}; border-radius: 12px; }}
+QFrame#card QLabel {{ background: transparent; }}
+QFrame#simbanner {{ background: {C['text']}; }}
+QLabel#simtext {{ color: {C['bg']}; }}
+QLabel#muted, QLabel#cap {{ color: {C['muted']}; }}
+QLabel#badge {{ color: {C['muted']}; border: 1px solid {C['border']}; border-radius: 10px;
+               padding: 0px 10px; min-height: 20px; max-height: 20px; }}
+QLabel#photo {{ background: {C['bg']}; border: 1px solid {C['border']}; border-radius: 8px;
+               color: {C['muted']}; }}
+QLineEdit {{ background: {C['panel']}; border: 1px solid {C['border']}; border-radius: 8px;
+            padding: 6px 10px; color: {C['text']}; selection-background-color: {C['border']}; }}
 QLineEdit:disabled {{ color: {C['muted']}; }}
-QPushButton {{ background: {C['panel2']}; border: 1px solid {C['border']}; border-radius: 3px;
-              padding: 6px 12px; }}
-QPushButton:hover {{ border-color: {C['accent']}; }}
-QPushButton:disabled {{ color: {C['muted']}; border-color: {C['panel2']}; }}
-QPushButton#real {{ border-color: {C['bad']}; color: {C['bad']}; font-weight: bold; }}
-QPushButton#real:checked {{ background: {C['bad']}; color: {C['bg']}; }}
-QPushButton#false {{ border-color: {C['ok']}; color: {C['ok']}; font-weight: bold; }}
-QPushButton#false:checked {{ background: {C['ok']}; color: {C['bg']}; }}
-QListWidget {{ background: {C['bg']}; border: 1px solid {C['border']}; outline: 0; }}
-QListWidget::item {{ padding: 6px; border-bottom: 1px solid {C['panel2']}; }}
-QListWidget::item:selected {{ background: {C['panel2']}; color: {C['text']};
-                              border-left: 3px solid {C['accent']}; }}
-QTextEdit, QPlainTextEdit {{ background: {C['bg']}; border: 1px solid {C['border']}; }}
-QStatusBar {{ background: {C['panel']}; color: {C['muted']}; border-top: 1px solid {C['border']}; }}
-QSplitter::handle {{ background: {C['border']}; }}
-QScrollBar:vertical {{ background: {C['bg']}; width: 8px; }}
-QScrollBar::handle:vertical {{ background: {C['border']}; border-radius: 4px; }}
+QPushButton {{ background: {C['panel']}; color: {C['text']}; border: 1px solid {C['border']};
+              border-radius: 8px; padding: 7px 14px; }}
+QPushButton:hover {{ border-color: {C['muted']}; }}
+QPushButton:disabled {{ color: {C['faint']}; border-color: {C['panel']}; }}
+QPushButton#seg {{ border-radius: 13px; padding: 0px 16px; min-height: 26px; max-height: 26px; color: {C['muted']};
+                  background: transparent; border: 1px solid {C['border']}; }}
+QPushButton#seg:checked {{ background: {C['text']}; color: {C['bg']}; border-color: {C['text']}; }}
+QPushButton#real {{ color: {C['alert']}; border-color: {C['alert']}; }}
+QPushButton#real:checked {{ background: {C['alert']}; color: {C['bg']}; }}
+QPushButton#false {{ color: {C['text']}; border-color: {C['muted']}; }}
+QPushButton#false:checked {{ background: {C['text']}; color: {C['bg']}; border-color: {C['text']}; }}
+QPushButton#real:disabled, QPushButton#false:disabled {{ color: {C['faint']}; border-color: {C['border']}; }}
+QListWidget {{ background: transparent; border: none; outline: 0; }}
+QListWidget::item {{ padding: 9px 4px; border-bottom: 1px solid {C['border']}; }}
+QListWidget::item:selected {{ background: {C['bg']}; color: {C['text']}; border-radius: 6px; }}
+QStatusBar {{ background: {C['bg']}; color: {C['muted']}; border-top: 1px solid {C['border']}; }}
+QStatusBar::item {{ border: none; }}
+QSplitter::handle {{ background: {C['bg']}; }}
+QScrollBar:vertical {{ background: transparent; width: 6px; margin: 2px; }}
+QScrollBar::handle:vertical {{ background: {C['border']}; border-radius: 3px; min-height: 24px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QToolTip {{ background: {C['panel']}; color: {C['text']}; border: 1px solid {C['border']}; }}
 """

@@ -29,9 +29,11 @@ def no_network(monkeypatch):
     return started
 
 
-def _window(tmp_path, demo=False):
+def _window(tmp_path, demo=False, config=None, home=None, settings=None):
     return qt_app.MainWindow(demo=demo, address="tcp:192.168.1.50:5763",
-                             config_path=str(tmp_path / "none.yaml"),
+                             config_path=config or str(tmp_path / "none.yaml"),
+                             settings_path=settings or str(tmp_path / "kestrel_control.yaml"),
+                             home=home, cache_dir=str(tmp_path / "tiles"),
                              log_path=str(tmp_path / "intrusions.log"),
                              snapshot_dir=str(tmp_path / "snapshots"),
                              reviews_path=str(tmp_path / "reviews.jsonl"))
@@ -43,7 +45,7 @@ def test_live_window_reads_log_and_saves_review(app, tmp_path, no_network):
     assert no_network == ["tcp:192.168.1.50:5763"]      # listens on the address given
     assert w.list.count() == 2
     assert "HIGH" in w.list.currentItem().text()          # newest first, and selected
-    assert w.photo.text() == "Photo not found"
+    assert w.photo.text() == "PHOTO NOT FOUND"
     w.btn_real.click()
     rec = json.loads((tmp_path / "reviews.jsonl").read_text())
     assert rec["verdict"] == "real" and rec["level"] == "HIGH"
@@ -74,7 +76,7 @@ def test_demo_window_is_labelled_and_writes_nothing(app, tmp_path, no_network):
     w._t0 -= 10
     w._tick()
     assert w.list.count() >= 1 and w.list.item(0).text().startswith("SIM")
-    assert w.v_link.text() == "SIMULATED"
+    assert "SIMULATED" in w.v_link.text()
     w.list.setCurrentRow(0)
     w.btn_real.click()
     assert not (tmp_path / "reviews.jsonl").exists()
@@ -87,3 +89,113 @@ def test_window_has_no_flight_controls(app, tmp_path, no_network):
     for word in ("arm", "takeoff", "take off", "land", "rtl", "return", "goto", "mode"):
         assert not any(word in label.split() for label in labels), labels
     w.close()
+
+
+# ---------- maps ----------
+
+SIM_CONFIG = os.path.join(os.path.dirname(os.path.dirname(__file__)), "sim", "kestrel_sim.yaml")
+HOME = (-35.363261, 149.165293)
+
+
+def test_every_zone_in_the_config_is_drawn(app, tmp_path, no_network):
+    from kestrel_core.config import load
+    cfg = load(SIM_CONFIG)
+    assert cfg.zones, "the sim config should have zones to check"
+    w = _window(tmp_path, config=SIM_CONFIG)
+    assert set(w.map.zone_items) == {z.name for z in cfg.zones}
+    for z in cfg.zones:
+        poly = w.map.zone_items[z.name].polygon()
+        assert poly.count() == len(z.points)
+    w.close()
+
+
+def test_view_switch_and_globe_click_flies_into_map(app, tmp_path, no_network):
+    w = _window(tmp_path, home=HOME)
+    assert w.stack.currentWidget() is w.map and w.view_buttons["map"].isChecked()
+    w.view_buttons["globe"].click()
+    assert w.stack.currentWidget() is w.globe
+    assert w.globe.site == HOME
+    w.globe.fly_in()
+    assert w.globe.flying
+    w.globe.finish_fly()
+    assert w.stack.currentWidget() is w.map and not w.globe.flying
+    w.close()
+
+
+def test_globe_without_site_just_opens_map(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    assert w.home is None and "UNKNOWN" in w.site_label.text()
+    w.set_view("globe")
+    w.globe.fly_in()
+    assert w.stack.currentWidget() is w.map
+    w.close()
+
+
+def test_satellite_needs_a_site_location(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    w.style_buttons["satellite"].click()
+    assert w.style_buttons["dark"].isChecked() and not w.tiles.enabled
+    w.close()
+
+
+def test_satellite_uses_cached_tiles_and_shows_credit(app, tmp_path, no_network, monkeypatch):
+    from PySide6.QtCore import QBuffer, QByteArray, QIODevice
+    from PySide6.QtGui import QImage
+    from control import tiles
+    fetched = []
+    monkeypatch.setattr("control.qt_tiles.TileLayer._fetch", lambda self, key: fetched.append(key))
+    w = _window(tmp_path, home=HOME)
+    w.resize(900, 700)
+    # Put every tile the view needs in the cache, so nothing is fetched.
+    img = QImage(256, 256, QImage.Format_RGB32)
+    img.fill(0xFF445544)
+    data = QByteArray()
+    buf = QBuffer(data)
+    buf.open(QIODevice.WriteOnly)
+    img.save(buf, "PNG")
+    cache = tiles.TileCache(str(tmp_path / "tiles"), tiles.TileSource())
+    w.style_buttons["satellite"].click()
+    w.tiles._refresh()                       # works out which tiles the view needs
+    assert fetched                           # cache empty: they'd be downloaded
+    for key in w.tiles._wanted:
+        cache.put(*key, bytes(data))
+    fetched.clear()
+    w.tiles.clear()
+    w.tiles._refresh()                       # now everything comes from the cache
+    assert fetched == []
+    assert w.tiles.enabled and w.tiles.count == len(w.tiles._wanted) > 0
+    assert "Esri" in w.map.credit
+    # Saved for next time
+    from control import settings
+    assert settings.load(str(tmp_path / "kestrel_control.yaml")).map_style == "satellite"
+    w.style_buttons["dark"].click()
+    assert w.map.credit == "" and not w.tiles.enabled
+    w.close()
+
+
+def test_offline_falls_back_to_dark(app, tmp_path, no_network, monkeypatch):
+    monkeypatch.setattr("control.qt_tiles.TileLayer._fetch", lambda self, key: None)
+    w = _window(tmp_path, home=HOME)
+    w.style_buttons["satellite"].click()
+    w.tiles._refresh()
+    w.tiles._report_offline("Host not found")
+    assert w.style_buttons["dark"].isChecked() and not w.tiles.enabled
+    assert "unreachable" in w.statusBar().currentMessage()
+    w.close()
+
+
+def test_home_learned_from_alert_log(app, tmp_path, no_network):
+    from control import site
+    plat, plon = site.offset_to_latlon(HOME, 0.0, 5.0)
+    (tmp_path / "intrusions.log").write_text(
+        f"2026-12-15 20:19:41 | ALERT HIGH | person #1 | approx 0 m N, 5 m E of home "
+        f"(lat {plat:.6f}, lon {plon:.6f}) | +2 at night | For human review\n")
+    w = _window(tmp_path)
+    assert w.home is not None and site.distance_m(w.home, HOME) < 1
+    assert "FROM ALERTS" in w.site_label.text()
+    w.close()
+
+
+def test_format_reasons_escapes_and_scores():
+    out = qt_app.format_reasons(["+4 inside <restricted> zone", "no score here"])
+    assert "&lt;restricted&gt;" in out and "+4" in out and "Inside" in out and "No score here" in out

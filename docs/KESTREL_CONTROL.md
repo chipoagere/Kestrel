@@ -1,8 +1,8 @@
 # Kestrel Control
 
 A desktop app for watching a Kestrel drone: link, mode, altitude and battery
-along the top, an offline map of the site in the middle, and the alerts on
-the right, where you mark each one **Real threat** or **False alarm**.
+along the top, the site map in the middle, and the alerts on the right, where
+you mark each one **Real threat** or **False alarm**.
 
 **Watch only.** Kestrel Control never sends flight commands. Every outgoing
 MAVLink message goes through a guard that only lets a telemetry-rate request
@@ -47,13 +47,58 @@ both can be connected at once.
 | `intrusions.log` | Reads alerts, and picks up new ones every second |
 | `snapshots/` | Shows the photo for each alert |
 | `reviews.jsonl` | Saves your answers, one line per click; the last answer wins |
+| `kestrel_control.yaml` | Site location, tile source and map style for this computer |
 
 **Demo mode** shows a SIMULATED banner and uses a pretend drone and pretend
 alerts. It doesn't open a MAVLink link, read `intrusions.log` or save any
 answers.
 
-Map: scroll to zoom, drag to pan, double-click to fit the site again. Click
-an alert pin to open that alert.
+## Maps
+
+Two switches sit above the map.
+
+- **2D MAP / GLOBE.** The globe is NASA's Blue Marble, drawn by the app
+  itself (no browser). Drag to rotate, scroll to zoom, and click to fly in
+  to the site and land on the 2D map.
+- **DARK / SATELLITE.** Dark works anywhere, with no internet. Satellite uses
+  Esri World Imagery tiles, credited in the corner. Every tile you view is
+  cached, so areas you've looked at before still show offline. If the
+  imagery can't be reached and nothing is cached, the map goes back to dark
+  and the status bar says why.
+
+On the 2D map: scroll to zoom, drag to pan, double-click to fit the site.
+Click an alert pin to open that alert. Every zone in the config is drawn:
+work areas in grey, restricted zones in red, fence buffers dashed.
+
+**Where the site is.** `config.yaml` only holds metres from take-off, so the
+globe and the satellite view need the take-off point's latitude and
+longitude. The app uses, in order: `--home LAT,LON` or `home:` in
+`kestrel_control.yaml`; the live drone's GPS; the last location learned from
+the drone; your past alerts. The top-right of the map shows which one it's using.
+
+**`kestrel_control.yaml`** (next to `config.yaml`, kept out of git because
+it holds the site's location):
+
+```yaml
+home: null              # or [-17.82, 31.05] to pin it
+tiles:                  # any {z}/{x}/{y} tile server
+  name: Esri World Imagery
+  url: https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}
+  credit: "Powered by Esri · Source: Esri, Maxar, Earthstar Geographics, and the GIS User Community"
+  max_zoom: 19
+last_home: null         # written by the app
+map_style: dark         # written by the app
+```
+
+Before using satellite at a real site, two things to know:
+- Fetching tiles tells the tile server roughly where the site is, the same as
+  opening that spot in any web map. The dark map and the globe send nothing.
+- Esri's free basemaps have usage terms. For commercial use, check them or
+  point `tiles.url` at a provider you have an agreement with.
+
+Tiles are cached in `~/.cache/Quorin/Kestrel Control/tiles` on Ubuntu and in
+`%LOCALAPPDATA%\Quorin\Kestrel Control\cache\tiles` on Windows, or
+wherever `--cache` points.
 
 ## Building a Windows .exe (later)
 
@@ -64,11 +109,12 @@ Build on a Windows PC; PyInstaller can't cross-build from Linux.
    ```powershell
    py -m venv venv
    venv\Scripts\activate
-   pip install PySide6 pymavlink pyyaml pyinstaller
+   pip install PySide6 pymavlink pyyaml numpy pyinstaller
    ```
    (No ultralytics or OpenCV: the app doesn't use them.)
 3. Make an icon: convert `control/assets/kestrel.svg` to `kestrel.ico`
    (e.g. with Inkscape or any online SVG-to-ICO converter).
+   `--add-data` below bundles the fonts and the globe image.
 4. Build:
    ```powershell
    pyinstaller --noconsole --onefile --name KestrelControl --icon kestrel.ico `
@@ -81,3 +127,12 @@ Build on a Windows PC; PyInstaller can't cross-build from Linux.
 
 Windows Defender sometimes flags fresh one-file PyInstaller builds. If it
 does, build with `--onedir` instead of `--onefile`, or code-sign the .exe.
+
+## Credits
+
+- Globe imagery: NASA Visible Earth, Blue Marble (public domain), via
+  Wikimedia Commons, "Whole world - land and oceans". The deep ocean is
+  recoloured to a neutral dark to match the app.
+- Satellite imagery: Esri World Imagery (credited on screen whenever it shows).
+- Fonts: Archivo (Omnibus-Type) and IBM Plex Mono (IBM), both under the SIL
+  Open Font License; the licences are in `control/assets/fonts/`.
