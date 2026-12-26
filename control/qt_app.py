@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
 
 from kestrel_core import active_site
 from kestrel_core.config import Config, ConfigError, load
+from kestrel_core.track import DIRNAME as TRACK_DIR, TrackStore, sample_from
 
 from . import geo
 from . import settings as settings_mod
@@ -30,6 +31,7 @@ from .qt_globe import GlobeView
 from .qt_map import SiteMap
 from .qt_reports import ReportsView
 from .qt_tiles import TileLayer
+from .qt_when import WhenBar
 from .reviews import Reviews
 from .theme import COLOURS, LEVEL_COLOURS, mono, sans
 
@@ -38,6 +40,7 @@ ICON_PATH = os.path.join(ASSETS, "kestrel_icon.png")
 LOGO_PATH = os.path.join(ASSETS, "quorin_mark.png")
 VERDICT_TEXT = {"real": "REAL THREAT", "false": "FALSE ALARM", None: "NOT REVIEWED"}
 HOME_MOVED_M = 25.0       # a new home further than this redraws the satellite map
+PAST_TRAIL_S = 120.0      # how much of the way it came to draw behind a past position
 _REASON_RE = re.compile(r"^([+-]\d+)\s+(.*)$")
 
 
@@ -129,6 +132,8 @@ class MainWindow(QMainWindow):
         self.cleared = Cleared(None if demo or not settings_path else
                                os.path.splitext(settings_path)[0] + "_cleared.txt")
         self.tail = None if demo else LogTail(log_path)
+        self.tracks = TrackStore(None if demo else os.path.join(self.log_dir, TRACK_DIR))
+        self._demo_track_t = 0.0
         self._t0 = time.monotonic()
         self._pix = None
         self._refresh_t: float | None = None      # when the running refresh began
@@ -226,6 +231,8 @@ class MainWindow(QMainWindow):
 
         self._tel_timer = QTimer(self, interval=200, timeout=self._tick)
         self._tel_timer.start()
+        self._past_timer = QTimer(self, interval=1000, timeout=self._poll_track)
+        self._past_timer.start()
         self._log_timer = QTimer(self, interval=1000, timeout=self._poll_log)
         if not demo:
             self._log_timer.start()
@@ -295,6 +302,7 @@ class MainWindow(QMainWindow):
             self.map.add_alert(a.key, a.level, a.north_east)
         item = self.list.currentItem()
         self.map.select_alert(item.data(Qt.UserRole) if item else None)
+        self._show_past()
         self.tiles.request_refresh()
         self._show_site_on_globe()
         self.reports.set_site(cfg.perimeter, cfg.zones)
@@ -406,6 +414,10 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.map)
         self.stack.addWidget(self.globe)
         col.addWidget(self.stack, 1)
+        self.when = WhenBar(self.tracks)
+        self.when.changed.connect(self._show_past)
+        self.when.b_past.clicked.connect(lambda: self.set_view("map"))   # it is drawn there
+        col.addWidget(self.when)
         return col
 
     def _side_panel(self) -> QWidget:
@@ -567,6 +579,28 @@ class MainWindow(QMainWindow):
         except OSError as e:
             self.statusBar().showMessage(f"Could not save settings: {e}", 10000)
 
+    # ---------- where the drone was ----------
+
+    def _show_past(self) -> None:
+        if not self.when.past:
+            self.map.clear_past()
+            return
+        t = self.when.time
+        s = self.tracks.at(t)
+        self.when.show_result(s)
+        if s:
+            self.map.show_past(s.north, s.east, s.heading,
+                               time.strftime("%d %b %H:%M:%S", time.localtime(t)),
+                               self.tracks.path(t, PAST_TRAIL_S))
+        else:
+            self.map.clear_past()
+
+    def _poll_track(self) -> None:
+        """Keep up with a recording that is still growing."""
+        if self.when.past:
+            self.when.update_range()
+            self._show_past()
+
     # ---------- link ----------
 
     def _start_link(self) -> None:
@@ -602,6 +636,9 @@ class MainWindow(QMainWindow):
             t = now - self._t0
             tel = self.demo_drone.at(t)
             self._show_link("\u25cf SIMULATED", COLOURS["text"])
+            if now - self._demo_track_t >= 1.0:
+                self._demo_track_t = now
+                self.tracks.add(sample_from(tel, time.time()))
             due = self.demo_alerts.due(t)
             for a in due:
                 self._add_alert(a)

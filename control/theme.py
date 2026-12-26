@@ -128,6 +128,11 @@ QDateTimeEdit:hover, QComboBox:hover {{ border-color: {C['muted']}; }}
 QComboBox::drop-down, QDateTimeEdit::drop-down {{ border: none; width: 18px; }}
 QComboBox QAbstractItemView {{ background: {C['panel']}; border: 1px solid {C['border']};
             selection-background-color: {C['bg']}; color: {C['text']}; }}
+QSlider {{ background: transparent; min-height: 22px; }}
+QSlider::groove:horizontal {{ height: 2px; background: {C['border']}; }}
+QSlider::sub-page:horizontal {{ background: {C['muted']}; }}
+QSlider::handle:horizontal {{ background: {C['text']}; width: 12px; height: 12px; margin: -5px 0; border-radius: 6px; }}
+QSlider::handle:horizontal:disabled {{ background: {C['border']}; }}
 QCalendarWidget QWidget {{ background: {C['panel']}; color: {C['text']}; }}
 QScrollBar:horizontal {{ height: 0; }}
 QToolTip {{ background: {C['panel']}; color: {C['text']}; border: 1px solid {C['border']}; }}

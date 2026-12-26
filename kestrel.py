@@ -30,6 +30,7 @@ from kestrel_core.assessment import Assessor
 from kestrel_core.flight import Flight, FlightError
 from kestrel_core.mission import Mission, State
 from kestrel_core.safety import SafetyGate
+from kestrel_core.track import DIRNAME as TRACK_DIR, Recorder
 
 TICK_S = 0.1
 
@@ -114,6 +115,7 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
         print(f"Could not connect to the drone: {e}")
         return 1
     share_site(cfg, config_path, alerts)
+    track = Recorder(os.path.join(os.path.dirname(alerts.log_path), TRACK_DIR), warn=alerts.warn)
 
     # Imported here: perception pulls in OpenCV/YOLO, which the wizard doesn't need.
     from kestrel_core.perception import Perception
@@ -139,6 +141,7 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
         while mission.state != State.LANDED:
             started = time.monotonic()
             try:
+                track.record(flight.telemetry())
                 if not crashed:
                     mission.tick(drain(reports))
                 else:

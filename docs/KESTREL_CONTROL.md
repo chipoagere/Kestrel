@@ -54,6 +54,7 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 |---|---|
 | `active_site.yaml` | Reads the perimeter and zones Kestrel is flying, and follows changes every second |
 | `config.yaml` (or `--config`) | Perimeter and zones to show until Kestrel has flown |
+| `tracks/` | Reads where the drone was, one file per day |
 | `intrusions.log` | Reads alerts, and picks up new ones every second |
 | `snapshots/` | Shows the photo for each alert |
 | `reviews.jsonl` | Saves your answers, one line per click; the last answer wins |
@@ -76,6 +77,23 @@ then the drone isn't using it either.
 Above the map, **PERIMETER · KESTREL 12-26 21:08** means it came from the
 Kestrel run that started then; **CONFIG FILE** means Kestrel hasn't shared one
 yet. REPORTS draws older incidents on the current perimeter too.
+
+## Where the drone was at a time
+
+Under the map, **DRONE POSITION** has two choices. **NOW** shows the live drone
+only. **AT A TIME** also marks where it was at a date and time you type or pick,
+or drag to on the slider, which covers that day's recording. The past position
+is an outlined arrow labelled with its time, with a dashed line for the two
+minutes before it. Its distance from home, altitude, battery and mode are
+written under the slider. The live drone, solid, stays on the map, and the
+readouts along the top are always live. Past positions show on the 2D map only.
+
+`kestrel.py` records the position once a second while it runs, to
+`tracks/YYYY-MM-DD.csv` next to `intrusions.log` (about 0.2 MB an hour, never
+deleted automatically). Flights from before this was added have no track. If
+nothing was recorded within 3 seconds of the time you choose, the app says so
+and gives the nearest record instead of guessing. The perimeter drawn is the
+current one, even for an older time.
 
 ## Refresh
 

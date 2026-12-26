@@ -568,3 +568,43 @@ def test_window_opens_on_kestrels_perimeter_not_the_config_file(app, tmp_path, n
     d = _window(tmp_path, config=SIM_CONFIG, demo=True)   # demo ignores the real drone
     assert _drawn(d) != SQUARE
     d.close()
+
+
+# ---------- where the drone was ----------
+
+def test_shows_where_the_drone_was_at_a_chosen_time(app, tmp_path, no_network):
+    from datetime import datetime
+    from kestrel_core import track
+    t0 = datetime(2026, 12, 20, 12, 0, 0).timestamp()
+    (tmp_path / "tracks").mkdir()
+    (tmp_path / "tracks" / "2026-12-20.csv").write_text("".join(
+        track.format_line(track.Sample(t0 + i, float(i), -4.0, 10.0, 90.0, 80.0, True, "GUIDED"))
+        for i in range(61)))
+    w = _window(tmp_path)
+    assert not w.map._past and w.when.edit.isHidden()
+    w.when.b_past.click()
+    assert w.when.time == t0 + 60                         # opens on the newest record
+    w.when.slider.setValue(int(t0) + 30)
+    assert w.when.time == t0 + 30
+    mark = w.map._past[2]
+    assert (mark.pos().x(), mark.pos().y()) == (-4.0, -30.0)
+    assert "30 M N, 4 M W" in w.when.result.text() and "80%" in w.when.result.text()
+
+    w.map.set_site(SQUARE, [])                            # a redraw drops and re-adds it
+    w._poll_track()
+    assert len(w.map._past) == 4
+    w.when.set_time(t0 + 600)
+    assert not w.map._past and "12:01:00" in w.when.result.text()
+    w.when.set_time(t0 + 5 * 86400)
+    assert "2026-12-20" in w.when.result.text()
+    w.when.b_now.click()
+    assert w.when.edit.isHidden() and not w.map._past
+    w.close()
+
+
+def test_demo_positions_can_be_looked_back_at(app, tmp_path, no_network):
+    w = _window(tmp_path, demo=True)
+    w._tick()
+    w.when.b_past.click()
+    assert w.map._past and not (tmp_path / "tracks").exists()
+    w.close()

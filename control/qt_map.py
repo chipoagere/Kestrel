@@ -11,7 +11,7 @@ import math
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import (QBrush, QColor, QFontMetricsF, QPainter, QPainterPath, QPen,
-                           QPolygonF)
+                           QPolygonF, QTransform)
 from PySide6.QtWidgets import QGraphicsItem, QGraphicsScene, QGraphicsView
 
 from . import geo
@@ -62,14 +62,15 @@ class _Label(QGraphicsItem):
 
 
 class _Mark(QGraphicsItem):
-    """Fixed-pixel-size marker: home square, drone chevron or alert pin."""
+    """Fixed-pixel-size marker: home square, drone chevron (outlined for a
+    past position) or alert pin."""
 
     def __init__(self, kind: str, level: str = ""):
         super().__init__()
         self.kind, self.level = kind, level
         self.selected = False
         self.setFlag(QGraphicsItem.ItemIgnoresTransformations)
-        self.setZValue({"home": 15, "pin": 25, "drone": 30}[kind])
+        self.setZValue({"home": 15, "pin": 25, "past": 29, "drone": 30}[kind])
 
     def boundingRect(self):
         return QRectF(-16, -16, 32, 32)
@@ -82,11 +83,14 @@ class _Mark(QGraphicsItem):
             p.drawRect(QRectF(-5, -5, 10, 10))
             p.setPen(QPen(QColor(COLOURS["text"]), 1.5))
             p.drawRect(QRectF(-5, -5, 10, 10))
-        elif self.kind == "drone":
+        elif self.kind in ("drone", "past"):
             chevron = QPolygonF([QPointF(0, -11), QPointF(9, 7), QPointF(0, 2), QPointF(-9, 7)])
             p.setPen(QPen(CASING, 3.5, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-            p.setBrush(QColor(COLOURS["text"]))
+            p.setBrush(QColor(COLOURS["text"] if self.kind == "drone" else COLOURS["bg"]))
             p.drawPolygon(chevron)
+            if self.kind == "past":
+                p.setPen(QPen(QColor(COLOURS["text"]), 1.6))
+                p.drawPolygon(chevron)
         else:
             ring = QColor(COLOURS["alert"]) if self.level in ("HIGH", "MEDIUM") else QColor(COLOURS["muted"])
             r = 13 if self.selected else 10
@@ -146,6 +150,7 @@ class SiteMap(QGraphicsView):
         self.trail = geo.Trail()
         self._trail_items = []
         self._drone: _Mark | None = None
+        self._past: list[QGraphicsItem] = []
 
     # ---------- site ----------
 
@@ -155,6 +160,7 @@ class SiteMap(QGraphicsView):
         self._pins.clear()
         self.zone_items.clear()
         self._grid.clear()
+        self._past.clear()
         all_pts = list(perimeter) + [p for z in zones for p in z.points]
         x, y, w, h = geo.bounds(all_pts, margin=15)
         self._site_rect = QRectF(x, y, w, h)
@@ -252,6 +258,35 @@ class SiteMap(QGraphicsView):
                 path.lineTo(*geo.to_scene(*p))
             for item in self._trail_items:
                 item.setPath(path)
+
+    def show_past(self, north: float, east: float, heading_deg: float, label: str, runs=()) -> None:
+        """Mark where the drone was at an earlier time, with the way it came.
+        The live drone stays on the map as well."""
+        self.clear_past()
+        sc = self.scene()
+        path = QPainterPath()
+        for run in runs:
+            path.moveTo(*geo.to_scene(*run[0]))
+            for q in run[1:]:
+                path.lineTo(*geo.to_scene(*q))
+        for pen, z in ((_pen(CASING, 4), 11), (_pen(COLOURS["text"], 1.6, Qt.DashLine), 12)):
+            line = sc.addPath(path, pen)
+            line.setZValue(z)
+            self._past.append(line)
+        mark = _Mark("past")
+        mark.setRotation(heading_deg)
+        text = _Label(label, COLOURS["text"])
+        text.setZValue(31)
+        text.setTransform(QTransform.fromTranslate(0, 28))   # pixels: below the marker
+        for item in (mark, text):
+            item.setPos(*geo.to_scene(north, east))
+            sc.addItem(item)
+            self._past.append(item)
+
+    def clear_past(self) -> None:
+        for item in self._past:
+            self.scene().removeItem(item)
+        self._past.clear()
 
     def add_alert(self, key: str, level: str, north_east) -> None:
         if north_east is None or key in self._pins:
