@@ -360,6 +360,11 @@ class ReportsView(QWidget):
         self.data = data
         self.refresh()
 
+    def set_site(self, perimeter, zones) -> None:
+        self.perimeter, self.zones = perimeter, zones
+        self._detail_sig = None         # redraw the open incident's map too
+        self.refresh()
+
     def refresh(self) -> None:
         if self.isVisible():
             self._rebuild()

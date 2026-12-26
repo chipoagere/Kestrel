@@ -511,3 +511,60 @@ def test_link_retry_does_not_wait():
     finally:
         link.stop()
     assert not link._thread.is_alive()
+
+
+# ---------- the perimeter Kestrel is flying ----------
+
+SQUARE = [(0.0, 0.0), (50.0, 0.0), (50.0, 50.0), (0.0, 50.0)]
+TRIANGLE = [(0.0, 0.0), (80.0, 0.0), (0.0, 80.0)]
+
+
+def _drawn(w):
+    poly = w.map.perimeter_item.polygon()
+    return [(-poly.at(i).y(), poly.at(i).x()) for i in range(poly.count())]
+
+
+def test_map_follows_the_perimeter_kestrel_flies(app, tmp_path, no_network):
+    from PySide6.QtWidgets import QGraphicsPixmapItem
+    from kestrel_core import active_site
+    from kestrel_core.config import Config
+    (tmp_path / "intrusions.log").write_text(LINE)
+    path = str(tmp_path / active_site.FILENAME)
+    w = _window(tmp_path, home=HOME)
+    assert "CONFIG FILE" in w.perimeter_label.text()
+
+    # A satellite tile is on the map when the perimeter changes.
+    tile = QGraphicsPixmapItem()
+    w.map.scene().addItem(tile)
+    w.tiles._items[(1, 0, 0)] = tile
+
+    active_site.write(Config(perimeter=SQUARE), "sim/kestrel_sim.yaml", path)
+    w._poll_site()
+    assert _drawn(w) == SQUARE and w.reports.perimeter == SQUARE
+    assert len(w.globe.outlines[-1][0]) == 4
+    assert "KESTREL" in w.perimeter_label.text()
+    assert w.tiles.count == 0
+    assert list(w.map._pins) == list(w.alerts)            # alert pins survive the redraw
+    assert w.map._pins[next(iter(w.alerts))].selected
+
+    active_site.write(Config(perimeter=TRIANGLE), "config.yaml", path)
+    w._poll_site()
+    assert _drawn(w) == TRIANGLE
+
+    with open(path, "w") as f:                            # damaged: keep the last good one
+        f.write("site: {}")
+    w._poll_site()
+    assert _drawn(w) == TRIANGLE and "Could not read" in w.statusBar().currentMessage()
+    w.close()
+
+
+def test_window_opens_on_kestrels_perimeter_not_the_config_file(app, tmp_path, no_network):
+    from kestrel_core import active_site
+    from kestrel_core.config import Config
+    active_site.write(Config(perimeter=SQUARE), "other.yaml", str(tmp_path / active_site.FILENAME))
+    w = _window(tmp_path, config=SIM_CONFIG)
+    assert _drawn(w) == SQUARE
+    w.close()
+    d = _window(tmp_path, config=SIM_CONFIG, demo=True)   # demo ignores the real drone
+    assert _drawn(d) != SQUARE
+    d.close()

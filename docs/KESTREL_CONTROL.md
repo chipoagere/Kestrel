@@ -29,7 +29,7 @@ the entry appears in the Windows Start menu, in the Ubuntu folder.
 
 ```bash
 ./kestrel-control                                  # listen on tcp:127.0.0.1:5770
-./kestrel-control --config sim/kestrel_sim.yaml    # the simulator's site map
+./kestrel-control --config sim/kestrel_sim.yaml    # site map to use until Kestrel has flown
 ./kestrel-control --address udp:0.0.0.0:14550      # another MAVLink drone
 ./kestrel-control --demo                           # pretend drone, clearly labelled
 ```
@@ -52,7 +52,8 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 
 | File | What Kestrel Control does with it |
 |---|---|
-| `config.yaml` (or `--config`) | Reads the perimeter and zones for the map |
+| `active_site.yaml` | Reads the perimeter and zones Kestrel is flying, and follows changes every second |
+| `config.yaml` (or `--config`) | Perimeter and zones to show until Kestrel has flown |
 | `intrusions.log` | Reads alerts, and picks up new ones every second |
 | `snapshots/` | Shows the photo for each alert |
 | `reviews.jsonl` | Saves your answers, one line per click; the last answer wins |
@@ -61,6 +62,20 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 **Demo mode** shows a SIMULATED banner and uses a pretend drone and pretend
 alerts. It doesn't open a MAVLink link, read `intrusions.log` or save any
 answers.
+
+## Which perimeter is shown
+
+The map, globe and REPORTS use the perimeter and zones that Kestrel itself
+loaded. Each time `kestrel.py` connects to the drone it writes them to
+`active_site.yaml`, next to `intrusions.log`, whichever config file it was
+started with. Control picks that up within about a second, with no restart.
+Between flights it keeps showing the latest run's perimeter. Changing a config
+file does nothing on the map until Kestrel next starts with it, because until
+then the drone isn't using it either.
+
+Above the map, **PERIMETER · KESTREL 12-26 21:08** means it came from the
+Kestrel run that started then; **CONFIG FILE** means Kestrel hasn't shared one
+yet. REPORTS draws older incidents on the current perimeter too.
 
 ## Refresh
 

@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
                                QListWidget, QListWidgetItem, QMainWindow, QPushButton,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
+from kestrel_core import active_site
 from kestrel_core.config import Config, ConfigError, load
 
 from . import geo
@@ -139,7 +140,15 @@ class MainWindow(QMainWindow):
             self.setWindowIcon(QIcon(ICON_PATH))
         self.resize(1480, 920)
 
+        self.active_path = None if demo else os.path.join(self.log_dir, active_site.FILENAME)
+        self._active_seen = None             # version of that file last looked at
         cfg, cfg_note = self._load_config(config_path)
+        self.perimeter_source = "CONFIG FILE"
+        active, problem = self._read_active_site()
+        if active:
+            cfg, cfg_note = active.cfg, self._active_note(active)
+        elif problem:
+            cfg_note += "   \u00b7   " + problem
         self.cfg = cfg
 
         root = QWidget()
@@ -210,6 +219,7 @@ class MainWindow(QMainWindow):
             if self.list.count():
                 self.list.setCurrentRow(0)   # open on the newest alert
 
+        self._show_perimeter_source()
         self._update_home()
         self.set_view("map")
         self.set_style(self.settings.map_style, remember=False)
@@ -219,6 +229,8 @@ class MainWindow(QMainWindow):
         self._log_timer = QTimer(self, interval=1000, timeout=self._poll_log)
         if not demo:
             self._log_timer.start()
+            self._site_timer = QTimer(self, interval=1000, timeout=self._poll_site)
+            self._site_timer.start()
         self._update_counts()
         for keys in ("F5", "Ctrl+R"):
             QShortcut(QKeySequence(keys), self, activated=self.refresh)
@@ -232,6 +244,60 @@ class MainWindow(QMainWindow):
             return Config(), f"No {path}; showing the default perimeter"
         except (ConfigError, ValueError, OSError) as e:
             return Config(), f"Could not read {path} ({e}); showing the default perimeter"
+
+    def _read_active_site(self) -> tuple[active_site.ActiveSite | None, str]:
+        """The site Kestrel is flying, if it has changed since the last look,
+        and a problem worth showing. (None, "") means nothing new."""
+        if not self.active_path:
+            return None, ""
+        try:
+            st = os.stat(self.active_path)
+            version = (st.st_mtime_ns, st.st_size)
+            if version == self._active_seen:
+                return None, ""
+            active = active_site.read(self.active_path)
+        except FileNotFoundError:
+            return None, ""                   # Kestrel hasn't flown yet
+        except OSError:
+            return None, ""                   # e.g. WSL share busy: try again next time
+        except (ConfigError, ValueError, TypeError) as e:
+            self._active_seen = version       # say so once, not every second
+            return None, f"Could not read Kestrel's perimeter ({e}); it may be out of date here"
+        self._active_seen = version
+        return active, ""
+
+    def _active_note(self, active) -> str:
+        self.perimeter_source = f"KESTREL {active.started[5:16]}".rstrip()
+        return f"Perimeter set by Kestrel at {active.started} ({active.source})"
+
+    def _show_perimeter_source(self) -> None:
+        self.perimeter_label.setText("" if self.demo else f"PERIMETER  \u00b7  {self.perimeter_source}")
+
+    def _poll_site(self) -> None:
+        """Follow the perimeter Kestrel is flying."""
+        active, problem = self._read_active_site()
+        if active:
+            note = self._active_note(active)
+            self._show_perimeter_source()
+            self._apply_site(active.cfg)
+            self.statusBar().showMessage(note, 15000)
+        elif problem:
+            self.statusBar().showMessage(problem, 15000)
+
+    def _apply_site(self, cfg: Config) -> None:
+        same = cfg.perimeter == self.cfg.perimeter and cfg.zones == self.cfg.zones
+        self.cfg = cfg
+        if same:
+            return                            # keep the trail and the user's zoom
+        self.tiles.detach()                   # set_site empties the scene they are in
+        self.map.set_site(cfg.perimeter, cfg.zones)
+        for a in self.alerts.values():
+            self.map.add_alert(a.key, a.level, a.north_east)
+        item = self.list.currentItem()
+        self.map.select_alert(item.data(Qt.UserRole) if item else None)
+        self.tiles.request_refresh()
+        self._show_site_on_globe()
+        self.reports.set_site(cfg.perimeter, cfg.zones)
 
     def _sim_banner(self) -> QFrame:
         f = QFrame()
@@ -323,6 +389,11 @@ class MainWindow(QMainWindow):
         tools.addSpacing(8)
         tools.addWidget(styles)
         tools.addStretch(1)
+        self.perimeter_label = _label("", mono(7, 400, 118), "cap")
+        self.perimeter_label.setToolTip("Where the perimeter on the map comes from. KESTREL: the one it\n"
+                                        "loaded at the start of its latest run.")
+        tools.addWidget(self.perimeter_label)
+        tools.addSpacing(8)
         self.site_label = _label("", mono(7, 400, 118), "cap")
         tools.addWidget(self.site_label)
         col.addLayout(tools)
@@ -470,10 +541,7 @@ class MainWindow(QMainWindow):
             self.home = new
             self.tiles.set_home(new)
             self.tiles.request_refresh()
-            pts = list(self.cfg.perimeter) + [p for z in self.cfg.zones for p in z.points]
-            _, _, w, h = geo.bounds(pts, margin=10)
-            self.globe.set_site(new, "SIMULATED SITE" if self.demo else "SITE",
-                                self.cfg.perimeter, self.cfg.zones, span_m=max(w, h))
+            self._show_site_on_globe()
         if source != self.home_source or moved:
             self.home_source = source
             self.site_label.setText(f"SITE  {new[0]:.5f}, {new[1]:.5f}  \u00b7  {source}")
@@ -482,6 +550,14 @@ class MainWindow(QMainWindow):
                 or site.distance_m(self.settings.last_home, new) > HOME_MOVED_M):
             self.settings.last_home = new
             self._save_settings()
+
+    def _show_site_on_globe(self) -> None:
+        if not self.home:
+            return
+        pts = list(self.cfg.perimeter) + [p for z in self.cfg.zones for p in z.points]
+        _, _, w, h = geo.bounds(pts, margin=10)
+        self.globe.set_site(self.home, "SIMULATED SITE" if self.demo else "SITE",
+                            self.cfg.perimeter, self.cfg.zones, span_m=max(w, h))
 
     def _save_settings(self) -> None:
         if not self.settings_path:

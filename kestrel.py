@@ -22,6 +22,7 @@ import sys
 import time
 import traceback
 
+from kestrel_core import active_site
 from kestrel_core import config as config_mod
 from kestrel_core import wizard
 from kestrel_core.alerts import Alerts, draw_box
@@ -93,6 +94,16 @@ def session_note(config_path: str, cfg) -> str:
     return f"config {config_path} | source {'simulator' if sim else 'drone'} | link {cfg.connection}"
 
 
+def share_site(cfg, config_path: str, alerts) -> None:
+    """Tell Kestrel Control which perimeter this run uses. Display only, so a
+    failure here is reported but never stops the flight."""
+    path = os.path.join(os.path.dirname(alerts.log_path), active_site.FILENAME)
+    try:
+        active_site.write(cfg, config_path, path)
+    except Exception as e:
+        alerts.warn(f"could not share the perimeter with Kestrel Control: {e}")
+
+
 def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     alerts = Alerts()
     alerts.session(session_note(config_path, cfg))
@@ -102,6 +113,7 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     except Exception as e:
         print(f"Could not connect to the drone: {e}")
         return 1
+    share_site(cfg, config_path, alerts)
 
     # Imported here: perception pulls in OpenCV/YOLO, which the wizard doesn't need.
     from kestrel_core.perception import Perception

@@ -3,6 +3,8 @@
 # Site layout is sensitive for a security system; keep it out of git.
 config.yaml
 config.yaml.tmp
+active_site.yaml
+active_site.yaml.tmp
 # Evidence produced at runtime.
 intrusions.log
 snapshots/
