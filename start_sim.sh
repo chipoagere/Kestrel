@@ -23,7 +23,10 @@ export GZ_SIM_RESOURCE_PATH=$HOME/models:$GZ_SIM_RESOURCE_PATH
 tmux kill-session -t $SESSION 2>/dev/null || true
 
 echo "Starting Gazebo..."
-tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -v4 -r sim/worlds/kestrel_site.sdf; bash"
+# The simulator and its window start separately. Started as one command, each
+# can end up waiting for the other forever.
+tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -s -v4 -r sim/worlds/kestrel_site.sdf; bash"
+tmux new-window -d -t "$SESSION:" -n view "gz sim -g -v4; bash"
 
 # Wait until the drone's cameras exist, then switch their streams on:
 # the wide one for patrol, the zoomed one for investigating
