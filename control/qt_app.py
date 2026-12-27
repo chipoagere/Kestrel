@@ -212,6 +212,10 @@ class MainWindow(QMainWindow):
         self.globe.set_imagery(self.settings.tiles, cache_dir)   # same tiles, same cache
         self.tiles.offline.connect(self._tiles_offline)
         self.map.view_changed.connect(self.tiles.request_refresh)
+        # Permanent, so passing status messages never hide why there's no link.
+        self.link_help = _label("", mono(9, 500, 100))
+        _set_colour(self.link_help, COLOURS["alert"])
+        self.statusBar().addPermanentWidget(self.link_help)
         notes = [cfg_note] + self.settings.problems
         self.statusBar().showMessage("   \u00b7   ".join(notes))
 
@@ -651,6 +655,7 @@ class MainWindow(QMainWindow):
             colour = {"ok": COLOURS["text"], "stale": COLOURS["muted"], "lost": COLOURS["alert"]}[health]
             text = {"ok": "\u25cf LIVE", "stale": "\u25cf STALE", "lost": "\u25cf NO LINK"}[health]
             self._show_link(text, colour, self.link.status)
+            self.link_help.setText(self.link.problem if health == "lost" else "")
             while self.link.messages:
                 self.statusBar().showMessage("Autopilot: " + self.link.messages.popleft(), 15000)
             if health == "lost":
@@ -661,6 +666,7 @@ class MainWindow(QMainWindow):
             self._update_home(tel)
         else:
             self._show_link("\u25cf OFF", COLOURS["muted"], "not listening")
+            self.link_help.setText("")
             self._blank_readouts()
             return
 

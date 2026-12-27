@@ -43,6 +43,20 @@ class WatchOnlyViolation(RuntimeError):
     pass
 
 
+class SilentConnection(ConnectionError):
+    """The port opened but no drone was heard on it."""
+
+
+def explain_failure(e: Exception, address: str) -> str:
+    """What to do about a failed connection, in words for the screen."""
+    if isinstance(e, SilentConnection):
+        return ("The port is open but silent. Close any other Kestrel Control window, "
+                "or wait if the simulator is still starting.")
+    if address == DEFAULT_ADDRESS and isinstance(e, (ConnectionRefusedError, TimeoutError)):
+        return "Simulator not running. In Ubuntu: cd ~/kestrel && ./start_sim.sh  (this connects by itself)"
+    return f"Can't reach the drone at {address}: {e}"
+
+
 def guard_mav(mav) -> None:
     """Wrap a pymavlink MAVLink object's send() so only allowed messages leave.
     Every *_send helper in pymavlink goes through send(), so this covers them all."""
@@ -116,6 +130,7 @@ class WatchLink:
         self.failures = 0                # connection attempts that came to nothing
         self._thread: threading.Thread | None = None
         self.status = "idle"
+        self.problem = ""                # why there is no link and what to do; "" when fine
         self.messages: deque[str] = deque(maxlen=50)
         self.target_system: int | None = None
 
@@ -153,6 +168,7 @@ class WatchLink:
                 raise  # a bug, not a network problem: never hide it
             except Exception as e:
                 self.status = f"no link: {e}"
+                self.problem = explain_failure(e, self.address)
                 self.failures += 1
             finally:
                 if conn is not None:
@@ -194,10 +210,12 @@ class WatchLink:
                 health = link_health(now, self._tel.t_heartbeat)
             self.status = {"ok": "connected", "stale": "link stale",
                            "lost": "waiting for heartbeat"}[health]
+            if health == "ok":
+                self.problem = ""
             if health == "lost" and self._tel.t_heartbeat > 0:
                 raise ConnectionError("heartbeat lost")
             if self._tel.t_heartbeat == 0 and now - opened > FIRST_HEARTBEAT_S:
                 # Typical of SITL's own ports after another program has used
                 # them: the connection opens but nothing ever arrives.
-                raise ConnectionError("connected but no data; the port may already "
-                                      "have been used by another program")
+                raise SilentConnection("connected but no data; another program may "
+                                       "be using the port")

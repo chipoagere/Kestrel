@@ -608,3 +608,14 @@ def test_demo_positions_can_be_looked_back_at(app, tmp_path, no_network):
     w.when.b_past.click()
     assert w.map._past and not (tmp_path / "tracks").exists()
     w.close()
+
+
+def test_no_link_reason_is_on_screen_until_connected(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    w.link.problem = "Simulator not running."
+    w._tick()
+    assert "NO LINK" in w.v_link.text() and w.link_help.text() == "Simulator not running."
+    w.link._tel.t_heartbeat = time.monotonic()
+    w._tick()
+    assert "LIVE" in w.v_link.text() and w.link_help.text() == ""
+    w.close()

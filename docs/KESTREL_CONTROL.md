@@ -45,6 +45,10 @@ a connection with no data. 5770 accepts the app again every time, from
 Ubuntu or from the Windows .exe (WSL forwards `127.0.0.1` to Windows). If a
 port connects but sends nothing for 8 s, the status bar says so.
 
+**NO LINK?** The reason is shown at the bottom right. Usually the simulator
+isn't running: run `./start_sim.sh` and the app connects by itself, no restart
+needed. Port 5770 serves one viewer at a time, so close any second window.
+
 **The Windows .exe and alerts:** if there is no `intrusions.log` next to the
 .exe, it looks for `\\wsl.localhost\Ubuntu\home\<you>\kestrel` and reads
 alerts, photos and the site config from there, saving your reviews there too.

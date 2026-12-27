@@ -368,3 +368,12 @@ def test_not_frozen_uses_the_repo(monkeypatch):
     import control.__main__ as main
     monkeypatch.setattr(main, "FROZEN", False)
     assert main.find_kestrel_dir() == main.BASE_DIR
+
+
+def test_no_link_says_what_to_do():
+    refused = ConnectionRefusedError(111, "Connection refused")
+    assert "start_sim.sh" in link.explain_failure(refused, link.DEFAULT_ADDRESS)
+    other = link.explain_failure(refused, "tcp:10.0.0.9:5763")
+    assert "10.0.0.9" in other and "start_sim" not in other     # a real drone isn't the sim
+    assert "other Kestrel Control window" in link.explain_failure(
+        link.SilentConnection("no data"), link.DEFAULT_ADDRESS)
