@@ -1,4 +1,5 @@
 """Runs inside Blender (see convert_fbx.sh): one .fbx in, one .dae out."""
+import os
 import sys
 
 import bpy
@@ -32,6 +33,15 @@ for c in curves:
             k.co[1] *= scale
             k.handle_left[1] *= scale
             k.handle_right[1] *= scale
+
+# Mixamo's 4096-pixel clothes are far finer than a drone can see. Shrink them,
+# and name them after the clip so two different characters can't mix.
+clip = os.path.splitext(os.path.basename(dst))[0]
+for img in bpy.data.images:
+    if max(img.size) > 1024:
+        img.scale(1024, 1024)
+        img.pack()
+    img.name = f"{clip}_{img.name}"
 
 start, end = action.frame_range
 bpy.context.scene.frame_start, bpy.context.scene.frame_end = int(start), int(end)

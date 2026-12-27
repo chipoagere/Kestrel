@@ -120,6 +120,24 @@ def test_custom_file_is_both_body_and_movement(fake_clips):
     assert len(a.findall("animation")) == 1             # needs nothing from Fuel
 
 
+def test_mixamo_people_face_where_they_go(fake_clips):
+    """Mixamo figures face -y before turning, so facing = yaw - 90 degrees."""
+    a, b = an.SCENARIOS["carry"].steps[0].points
+    last = poses(actor("carry").find("script").findall("trajectory")[1])[-1]
+    facing = last[5] - math.pi / 2
+    going = math.atan2(b[0] - a[0], b[1] - a[1])
+    assert math.cos(facing - going) == pytest.approx(1, abs=1e-6)
+    climb = poses(actor("climb").find("script").findall("trajectory")[1])[0]
+    assert math.sin(climb[5] - math.pi / 2) == pytest.approx(-1, abs=1e-6)   # south, at the fence
+
+
+def test_a_curving_clip_is_straightened_out():
+    c = clips.Clip("arc.dae", 2.0, 1.7, np.array([0.0, 2.0]), np.array([1.0, 1.0]), 1.0, turn_rad=0.5)
+    # What the clip turns by, plus our correction, is always zero.
+    for t in (0.0, 0.5, 1.9, 2.1, 3.9):
+        assert 0.5 * (t % 2) / 2 + c.unturn_at(t) == pytest.approx(0)
+
+
 def test_hips_follow_the_clip_so_feet_stay_down(fake_clips):
     t = actor("crouch").find("script").findall("trajectory")[1]
     z = {float(w.findtext("time")): float(w.findtext("pose").split()[2]) for w in t.findall("waypoint")}

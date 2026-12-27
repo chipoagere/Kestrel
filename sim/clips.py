@@ -38,10 +38,16 @@ class Clip:
                              # repeats a clip from 0 to its last frame
     hip_heights: np.ndarray  # metres the hips must be up, one per frame
     travel_m: float          # how far the hips move along the ground
+    turn_rad: float = 0.0    # how far the body has turned by the end (left = +)
 
     def hip_at(self, t: float) -> float:
         """Hip height at t seconds; the clip repeats."""
         return float(np.interp(t % self.length_s, self.times, self.hip_heights))
+
+    def unturn_at(self, t: float) -> float:
+        """Yaw to add at t so a clip that curves (Mixamo's "Arc" walks) keeps
+        facing one way instead of snapping back at every repeat."""
+        return -self.turn_rad * (t % self.length_s) / self.length_s
 
     def problems(self) -> list[str]:
         lo, hi = HEIGHT_RANGE_M
@@ -176,7 +182,7 @@ def load(path: str) -> Clip:
     times = max((t for t, _ in anims.values()), key=len)
     if len(times) < 2:
         raise ClipError("the animation has only one frame")
-    lows, tops, path_xy = [], [], []
+    lows, tops, path_xy, hip_turns = [], [], [], []
     ground = [a for a in range(3) if a != up]
     for t in times:
         world = {}
@@ -195,10 +201,15 @@ def load(path: str) -> Clip:
         lows.append((hip[up] - low) * metre)
         tops.append((top - low) * metre)
         path_xy.append(hip[ground] * metre)
+        hip_turns.append(world[hips][:3, :3])
     path_xy = np.array(path_xy)
+    # Rotation from the first frame to the last, about the up axis.
+    r = hip_turns[-1] @ np.linalg.inv(hip_turns[0])
+    a, b = (up + 1) % 3, (up + 2) % 3
+    turn = float(np.arctan2(r[b, a] - r[a, b], r[a, a] + r[b, b]))
     return Clip(path=path, length_s=float(times[-1]), height_m=float(max(tops)),
                 times=np.asarray(times), hip_heights=np.array(lows),
-                travel_m=float(np.linalg.norm(path_xy[-1] - path_xy[0])))
+                travel_m=float(np.linalg.norm(path_xy[-1] - path_xy[0])), turn_rad=turn)
 
 
 def main() -> int:

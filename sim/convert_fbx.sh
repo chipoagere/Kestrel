@@ -25,9 +25,11 @@ else
   done
 fi
 if [ ${#names[@]} -eq 0 ]; then echo "nothing to convert"; exit 0; fi
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
 for n in "${names[@]}"; do
   "$BLENDER" -b --factory-startup --python-exit-code 1 --python convert_fbx.py -- \
-    "actors/$n.fbx" "actors/$n.dae" >/tmp/kestrel_convert.log 2>&1 \
-    || { echo "$n: conversion failed:"; tail -5 /tmp/kestrel_convert.log; exit 1; }
+    "actors/$n.fbx" "actors/$n.dae" >"$log" 2>&1 \
+    || { echo "$n: conversion failed:"; tail -5 "$log"; exit 1; }
   python3 clips.py "actors/$n.dae"
 done

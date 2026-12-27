@@ -29,5 +29,4 @@ kestrel_report_*.csv
 # What the animated test people really did (made by sim/people.py play).
 sim/truth/
 # Mixamo files: Adobe does not allow sharing them on their own.
-sim/actors/*.dae
-sim/actors/*.fbx
+sim/actors/

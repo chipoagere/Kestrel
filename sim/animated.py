@@ -29,7 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from xml.sax.saxutils import escape
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -48,6 +48,10 @@ TRUTH_DIR = os.path.join(HERE, "truth")
 CUSTOM_CLIPS = ("dig", "crouch", "climb", "carry")
 FUEL_CLIPS = ("walk", "run", "stand")
 STRIDE_CLIPS = ("walk", "run")
+
+# Fuel's figures face Gazebo's x axis; Mixamo's, once converted, face -y.
+# Turn them a quarter so they walk forwards rather than sideways.
+CUSTOM_TURN = math.pi / 2
 
 SAMPLE_S = 0.25          # spacing of the points given to Gazebo
 HIP_SAMPLE_S = 0.1       # finer, for clips that crouch and rise
@@ -69,6 +73,7 @@ class Step:
     speed: float = 0.0           # m/s along the points
     seconds: float = 0.0         # how long, if staying or going back and forth
     back_and_forth: bool = False
+    facing_deg: float = 90.0     # compass direction, if staying put and nothing came before
 
 
 @dataclass
@@ -97,7 +102,7 @@ SCENARIOS = {
     "crouch": Scenario("croucher", "person crouching beside the fuel store", [
         Step("crouch", "crouch", [(23.5, 27)], seconds=40)]),
     "climb": Scenario("climber", "person climbing at the north fence", [
-        Step("climb", "climb", [(40, 15)], seconds=30)]),
+        Step("climb", "climb", [(40, 15)], seconds=30, facing_deg=180)]),
     "carry": Scenario("carrier", "person carrying something away from the fuel store", [
         Step("carry", "carry", [(24, 27), (12, 20)], speed=1.0)]),
 }
@@ -160,7 +165,8 @@ def samples(step: Step, yaw: float | None = None) -> list[Sample]:
     out, t0 = [], 0.0
     for a, b, secs in _legs(step):
         moving = a != b
-        want = math.atan2(b[0] - a[0], b[1] - a[1]) if moving else (yaw or 0.0)
+        want = math.atan2(b[0] - a[0], b[1] - a[1]) if moving else (
+            math.radians(90 - step.facing_deg) if yaw is None else yaw)
         start = want if yaw is None else yaw
         # Turn the short way round.
         want = start + (want - start + math.pi) % (2 * math.pi) - math.pi
@@ -236,7 +242,8 @@ def actor_sdf(name: str, played: Played, added_at: float) -> str:
         if step.clip not in STRIDE_CLIPS and step.action != GONE:
             ss = _with_clip_detail(ss, c)
         trajectories.append((step.clip, [
-            (s.t, s, HIDDEN_Z if step.action == GONE else _hip_height(c, step.clip, s.t)) for s in ss]))
+            (s.t, s if step.clip in STRIDE_CLIPS else replace(s, yaw=s.yaw + c.unturn_at(s.t)),
+             HIDDEN_Z if step.action == GONE else _hip_height(c, step.clip, s.t)) for s in ss]))
     trajectories.append((hide_clip, [(0, last, HIDDEN_Z), (HIDDEN_FOR_S, last, HIDDEN_Z)]))
 
     x = ['<?xml version="1.0"?>', '<sdf version="1.9">', f'<actor name="{escape(name)}">',
@@ -247,9 +254,10 @@ def actor_sdf(name: str, played: Played, added_at: float) -> str:
     x.append(f"<script><loop>true</loop><delay_start>{added_at:.3f}</delay_start>"
              "<auto_start>true</auto_start>")
     for i, (clip, points) in enumerate(trajectories):
+        turn = CUSTOM_TURN if clip in CUSTOM_CLIPS else 0.0
         x.append(f'<trajectory id="{i}" type="{clip}">')
         # Gazebo: x is east, y is north.
-        x += [f"<waypoint><time>{t:.3f}</time><pose>{s.east:.3f} {s.north:.3f} {z:.3f} 0 0 {s.yaw:.4f}"
+        x += [f"<waypoint><time>{t:.3f}</time><pose>{s.east:.3f} {s.north:.3f} {z:.3f} 0 0 {s.yaw + turn:.4f}"
               "</pose></waypoint>" for t, s, z in points]
         x.append("</trajectory>")
     x += ["</script>", "</actor>", "</sdf>"]
