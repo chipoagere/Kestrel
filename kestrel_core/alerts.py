@@ -84,7 +84,8 @@ class Alerts:
         self._append(line)
         return snap
 
-    def snapshot(self, frame, track_id: int, level: str, box=None) -> str | None:
+    def snapshot(self, frame, track_id: int, level: str, box=None,
+                 suffix: str = "") -> str | None:
         try:
             os.makedirs(self.snapshot_dir, exist_ok=True)
             img = frame.copy()
@@ -92,7 +93,7 @@ class Alerts:
                 draw_box(img, box, f"#{track_id} {level}", level)
             cv2.putText(img, _stamp(), (10, img.shape[0] - 10),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            path = os.path.join(self.snapshot_dir, f"{_file_stamp()}_person{track_id}_{level}.jpg")
+            path = os.path.join(self.snapshot_dir, f"{_file_stamp()}_person{track_id}_{level}{suffix}.jpg")
             if cv2.imwrite(path, img):
                 return path
         except Exception as e:  # evidence is valuable but must never stop the flight

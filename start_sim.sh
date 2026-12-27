@@ -1,9 +1,19 @@
 #!/usr/bin/env bash
 # Kestrel - start the whole simulation with one command.
 # Gazebo, ArduPilot, test people and Kestrel each get their own tmux tab.
+#
+#   ./start_sim.sh          animated people (falls back to still ones)
+#   ./start_sim.sh still    the old still figures
 set -e
+PEOPLE=${1:-animated}
+case $PEOPLE in animated|still) ;; *) echo "usage: $0 [animated|still]"; exit 2 ;; esac
+cd ~/kestrel
+if [ "$PEOPLE" = animated ] && ! python3 sim/people.py download; then
+  echo "Using the still figures instead."
+  PEOPLE=still
+fi
 SESSION=kestrel
-STREAM=/world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/sensor/camera/image/enable_streaming
+CAMERAS=/world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/sensor
 
 # One-time fixes, safe to repeat: the person model's mesh name and its path
 [ -e ~/models/person_standing ] || ln -s ~/models/person ~/models/person_standing
@@ -13,12 +23,15 @@ export GZ_SIM_RESOURCE_PATH=$HOME/models:$GZ_SIM_RESOURCE_PATH
 tmux kill-session -t $SESSION 2>/dev/null || true
 
 echo "Starting Gazebo..."
-tmux new-session -d -s $SESSION -n gazebo "gz sim -v4 -r iris_runway.sdf; bash"
+tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -v4 -r sim/worlds/kestrel_site.sdf; bash"
 
-# Wait until the drone's camera exists, then switch its stream on
-until gz topic -l 2>/dev/null | grep -q enable_streaming; do sleep 2; done
-gz topic -t $STREAM -m gz.msgs.Boolean -p "data: 1"
-echo "Camera on."
+# Wait until the drone's cameras exist, then switch their streams on:
+# the wide one for patrol, the zoomed one for investigating
+until gz topic -l 2>/dev/null | grep -q zoom_camera/image/enable_streaming; do sleep 2; done
+for CAM in camera zoom_camera; do
+  gz topic -t $CAMERAS/$CAM/image/enable_streaming -m gz.msgs.Boolean -p "data: 1"
+done
+echo "Cameras on."
 
 echo "Starting ArduPilot..."
 tmux new-window -t "$SESSION:" -n sitl \
@@ -32,14 +45,20 @@ until ss -ltn | grep -q ':5762 '; do sleep 2; done
 echo "ArduPilot is up. Giving it time to get a GPS lock..."
 sleep 20
 
-echo "Spawning test people..."
-cd ~/kestrel && python3 sim/people.py spawn
+echo "Adding test people..."
+if [ "$PEOPLE" = animated ]; then
+  # On site for a long while; start "run" and "pass" yourself when you want them
+  tmux new-window -t "$SESSION:" -n people \
+    "cd ~/kestrel && python3 sim/people.py play worker pace --repeat 20; bash"
+else
+  python3 sim/people.py spawn
+fi
 
 echo "Starting Kestrel..."
 tmux new-window -t "$SESSION:" -n kestrel \
   "cd ~/kestrel && source ~/kestrel-ai/bin/activate && python kestrel.py --config sim/kestrel_sim.yaml; bash"
 
-# A spare tab for commands like: python3 sim/people.py walk
+# A spare tab for commands like: python3 sim/people.py play run
 tmux new-window -t "$SESSION:" -n shell "cd ~/kestrel; bash"
 
 tmux select-window -t $SESSION:kestrel

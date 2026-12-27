@@ -26,3 +26,8 @@ kestrel_control_cleared.txt.tmp
 # Exported reports: hold the site's incidents, photos and positions.
 kestrel_report_*.pdf
 kestrel_report_*.csv
+# What the animated test people really did (made by sim/people.py play).
+sim/truth/
+# Mixamo files: Adobe does not allow sharing them on their own.
+sim/actors/*.dae
+sim/actors/*.fbx

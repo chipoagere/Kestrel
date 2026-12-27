@@ -72,6 +72,12 @@ class Window:
             if mission.target_id is not None:
                 text += f"  target #{mission.target_id}"
             cv2.putText(img, text, (10, 25), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 255), 2)
+            if report.zoom_frame is not None:
+                # The zoomed view, small, in the bottom right corner.
+                h, w = img.shape[0] // 2, img.shape[1] // 2
+                img[-h:, -w:] = cv2.resize(report.zoom_frame, (w, h))
+                cv2.rectangle(img, (img.shape[1] - w, img.shape[0] - h),
+                              (img.shape[1] - 1, img.shape[0] - 1), (0, 255, 255), 1)
             cv2.imshow("Kestrel", img)
             return cv2.waitKey(1) & 0xFF == ord("q")
         except Exception as e:
@@ -122,7 +128,8 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     reports: queue.Queue = queue.Queue(maxsize=5)
     perception = Perception(cfg, flight.telemetry, reports, log=alerts.info)
     perception.start()   # starts loading YOLO while the drone arms
-    mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy)
+    mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy,
+                      set_zoom=perception.set_zoom)
     window = Window(show_window)
 
     try:

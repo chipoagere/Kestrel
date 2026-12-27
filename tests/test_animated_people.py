@@ -1,0 +1,216 @@
+"""The animated test people: timing, the actor file, and the truth record."""
+import json
+import math
+import os
+import sys
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "sim"))
+
+import animated as an  # noqa: E402
+import clips  # noqa: E402
+import people  # noqa: E402
+from kestrel_core import config, geometry  # noqa: E402
+
+ZONES = {z.name: z for z in config.load(os.path.join(ROOT, "sim", "kestrel_sim.yaml")).zones}
+
+
+@pytest.fixture
+def fake_clips(monkeypatch):
+    """Stand-in measurements, so tests need no downloaded models. Hips go from
+    1.0 m down to 0.5 m over a 2 s clip."""
+    monkeypatch.setattr(an.clips, "load", lambda path: clips.Clip(
+        path, 2.0, 1.7, np.array([0.0, 2.0]), np.array([1.0, 0.5]), 0.0))
+
+
+def speeds(ss):
+    return [math.dist((a.north, a.east), (b.north, b.east)) / (b.t - a.t) for a, b in zip(ss, ss[1:])]
+
+
+def points(name, repeat=1):
+    return [(s.north, s.east) for _, _, ss in an.lay_out(an.SCENARIOS[name], repeat).parts for s in ss]
+
+
+# ---------- the scenarios do what they say ----------
+
+def test_worker_stays_in_the_pit():
+    assert all(geometry.point_in_polygon(p, ZONES["pit"].points) for p in points("worker"))
+
+
+def test_pacer_stays_beside_the_fuel_store_for_over_a_minute_within_the_loiter_radius():
+    played = an.lay_out(an.SCENARIOS["pace"])
+    assert played.seconds == pytest.approx(90)
+    pts = points("pace")
+    fuel = ZONES["fuel store"].points
+    assert all(not geometry.point_in_polygon(p, fuel) and geometry.distance_to_boundary(p, fuel) <= 2
+               for p in pts)
+    radius = config.default_assessment()["loiter_radius_m"]
+    assert max(math.dist(a, b) for a in pts for b in pts) < radius
+
+
+def test_runner_runs_fast_enough_for_the_running_rule_and_ends_at_the_fence():
+    step, _, ss = an.lay_out(an.SCENARIOS["run"]).parts[0]
+    assert max(speeds(ss)) == pytest.approx(4.0, rel=0.01)
+    assert max(speeds(ss)) > config.default_assessment()["running_speed_mps"]
+    assert (ss[-1].north, ss[-1].east) == pytest.approx((43, 15))
+
+
+def test_passer_never_enters_a_zone():
+    assert not any(geometry.point_in_polygon(p, z.points) for p in points("pass") for z in ZONES.values())
+
+
+# ---------- timing ----------
+
+@pytest.mark.parametrize("name", an.SCENARIOS)
+def test_time_always_moves_forward(name):
+    for _, _, ss in an.lay_out(an.SCENARIOS[name], repeat=2).parts:
+        assert all(b.t > a.t for a, b in zip(ss, ss[1:]))
+
+
+def test_turns_take_the_short_way_round():
+    for _, _, ss in an.lay_out(an.SCENARIOS["worker"]).parts:
+        assert max(abs(b.yaw - a.yaw) for a, b in zip(ss, ss[1:])) < math.pi
+
+
+def test_repeating_from_another_place_vanishes_instead_of_teleporting():
+    parts = an.lay_out(an.SCENARIOS["run"], repeat=2).parts
+    assert [s.action for s, _, _ in parts] == ["run", "stand", an.GONE, "run", "stand"]
+    assert an.GONE not in [s.action for s, _, _ in an.lay_out(an.SCENARIOS["worker"], repeat=2).parts]
+
+
+# ---------- the actor given to Gazebo ----------
+
+def actor(name, **kw):
+    return ET.fromstring(an.actor_sdf("p1", an.lay_out(an.SCENARIOS[name], **kw), 100.0)).find("actor")
+
+
+def poses(trajectory):
+    return [[float(v) for v in w.findtext("pose").split()] for w in trajectory.findall("waypoint")]
+
+
+def test_actor_is_hidden_before_and_after(fake_clips):
+    t = actor("worker").find("script").findall("trajectory")
+    assert all(p[2] == an.HIDDEN_Z for p in poses(t[0]) + poses(t[-1]))
+    assert all(p[2] > 0 for p in poses(t[1]))
+    # Gazebo freezes actors that don't loop, so it must loop, with a very long end.
+    assert actor("worker").findtext("script/loop") == "true"
+    assert float(t[-1].findall("waypoint")[-1].findtext("time")) > 86400
+
+
+def test_gazebo_x_is_east_and_y_is_north(fake_clips):
+    first = poses(actor("run").find("script").findall("trajectory")[1])[0]
+    assert first[:2] == [15, 65]
+    assert first[5] == pytest.approx(-math.pi / 2, abs=1e-3)      # facing south
+
+
+def test_only_clips_that_travel_use_stride_matching(fake_clips):
+    """Gazebo hangs if a clip that stays in place has interpolate_x on."""
+    for name in an.SCENARIOS:
+        for a in actor(name).findall("animation"):
+            assert (a.findtext("interpolate_x") == "true") == (a.get("name") in ("walk", "run"))
+
+
+def test_custom_file_is_both_body_and_movement(fake_clips):
+    a = actor("dig")
+    assert a.findtext("skin/filename") == a.findtext("animation/filename") == an.clip_path("dig")
+    assert len(a.findall("animation")) == 1             # needs nothing from Fuel
+
+
+def test_hips_follow_the_clip_so_feet_stay_down(fake_clips):
+    t = actor("crouch").find("script").findall("trajectory")[1]
+    z = {float(w.findtext("time")): float(w.findtext("pose").split()[2]) for w in t.findall("waypoint")}
+    assert z[0.0] == pytest.approx(1.0)
+    assert z[1.0] == pytest.approx(0.75)
+    assert z[3.0] == pytest.approx(0.75)                # the clip repeats
+    # Right up to the repeat they're still crouched, right after it they're up.
+    assert z[1.995] == pytest.approx(0.5, abs=0.01) and z[2.005] == pytest.approx(1.0, abs=0.01)
+
+
+# ---------- missing files ----------
+
+def test_missing_custom_file_is_skipped_and_named(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(an, "CUSTOM_DIR", str(tmp_path))
+    assert an.usable(["dig"]) == []
+    assert "dig.dae" in capsys.readouterr().out
+    (tmp_path / "dig.fbx").write_bytes(b"x")
+    assert "convert_fbx.sh" in an.clip_problem("dig")
+    (tmp_path / "dig.dae").write_text("not xml")
+    assert "not a readable" in an.clip_problem("dig")
+
+
+def test_wrong_scale_is_reported():
+    c = clips.Clip("x.dae", 1, 170.0, np.array([0, 1]), np.array([1, 1]), 0)
+    assert "scale" in c.problems()[0]
+
+
+# ---------- the truth ----------
+
+def make_truth(tmp_path, name="run", repeat=1):
+    sc = an.SCENARIOS[name]
+    return an.Truth(name, sc, an.lay_out(sc, repeat), "a1", 50.0, list(ZONES.values()), str(tmp_path))
+
+
+def test_truth_says_who_did_what_where_and_when(tmp_path):
+    t = make_truth(tmp_path)
+    run, stand = t.data["actions"]
+    assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [65, 15], [43, 15])
+    assert run["start_sim"] == 50 and run["end_sim"] == stand["start_sim"] == pytest.approx(56.1)
+    assert stand["where"] == {"zones": [], "nearest_zone": "north fence strip", "metres_away": 3.0}
+    assert make_truth(tmp_path, "worker").data["actions"][0]["where"] == {"zones": ["pit"]}
+
+
+def test_truth_converts_to_real_time_when_the_simulator_runs_slow(tmp_path):
+    t = make_truth(tmp_path)
+    for sim in range(48, 75):                            # half speed
+        t.tick(sim, 1000 + (sim - 48) * 2)
+    t.save("finished")
+    d = json.load(open(t.path))
+    assert d["actions"][0]["start_real"] == pytest.approx(1004)
+    assert d["actions"][0]["end_real"] == pytest.approx(1016.2)
+    assert d["sim_speed"] == pytest.approx(0.5)
+
+
+def test_truth_never_guesses_a_time_it_did_not_see(tmp_path):
+    t = make_truth(tmp_path)
+    t.tick(49, 1000)
+    t.tick(52, 1003)
+    t.save("stopped watching")
+    a = json.load(open(t.path))["actions"][0]
+    assert a["start_real"] == 1001 and a["end_real"] is None
+
+
+def test_truth_is_invalid_after_a_simulator_reset(tmp_path):
+    t = make_truth(tmp_path)
+    t.tick(60, 1000)
+    with pytest.raises(RuntimeError, match="reset"):
+        t.tick(1, 1001)
+
+
+def test_gone_time_is_not_in_the_truth(tmp_path):
+    t = make_truth(tmp_path, repeat=2)
+    assert [a["action"] for a in t.data["actions"]] == ["run", "stand", "run", "stand"]
+
+
+def test_sim_time_reads_gazebo_output(monkeypatch):
+    monkeypatch.setattr(an, "_gz", lambda *a, **k: "sim_time {\n  sec: 12\n  nsec: 500000000\n}\nreal_time {\n sec: 99\n}")
+    assert an.sim_time() == 12.5
+    monkeypatch.setattr(an, "_gz", lambda *a, **k: "sim_time {\n}\nreal_time {\n sec: 99\n}")
+    assert an.sim_time() == 0
+    monkeypatch.setattr(an, "_gz", lambda *a, **k: "")
+    assert an.sim_time() is None
+
+
+# ---------- the fallback ----------
+
+def test_still_people_are_unchanged(monkeypatch):
+    sent = []
+    monkeypatch.setattr(people, "gz", lambda service, kind, req, *a: sent.append((service, req)) or True)
+    monkeypatch.setattr(people.os.path, "exists", lambda p: True)
+    people.spawn("m.sdf")
+    people.clear()
+    assert [s for s, _ in sent] == ["create"] * 3 + ["remove"] * 3
+    assert 'name: "worker" pose: {position: {x: 8, y: 12, z: 0}}' in sent[0][1]

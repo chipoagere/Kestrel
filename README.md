@@ -32,7 +32,7 @@ scans, investigates suspicious people from a safe standoff, records evidence
 to `intrusions.log` and `snapshots/`, and returns home on low battery.
 Ctrl+C or `q` = return home. `--use-saved` skips the questions.
 
-Simulator test with people: see [docs/SIM_TEST.md](docs/SIM_TEST.md).
+Simulator test with animated people: `./start_sim.sh`, see [docs/SIM_TEST.md](docs/SIM_TEST.md).
 
 **Kestrel Control** is a watch-only desktop app with a live map, telemetry and
 alert review: `./kestrel-control` (or `--demo`). See

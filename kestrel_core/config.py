@@ -94,7 +94,10 @@ def default_assessment() -> dict:
 
 def default_camera() -> dict:
     # Values from ardupilot_gazebo's gimbal_small_3d model (2.0 rad FOV).
-    return {"udp_port": 5600, "hfov_deg": 114.6}
+    # hfov_deg must match the real lens: ground positions are worked out from it.
+    # The zoom camera is a second, fixed lens on the same gimbal, used while
+    # investigating. Port 0 = the drone hasn't got one.
+    return {"udp_port": 5600, "hfov_deg": 114.6, "zoom_udp_port": 0, "zoom_hfov_deg": 30.0}
 
 
 def default_detection() -> dict:
@@ -262,6 +265,13 @@ def _check_assessment(a: dict) -> list[str]:
 def _check_camera(cam: dict) -> list[str]:
     p = _check_range("camera.udp_port", cam["udp_port"], 1, 65535)
     p += _check_range("camera.hfov_deg", cam["hfov_deg"], 10, 170)
+    if cam["zoom_udp_port"] != 0:
+        p += _check_range("camera.zoom_udp_port", cam["zoom_udp_port"], 1, 65535)
+        if cam["zoom_udp_port"] == cam["udp_port"]:
+            p.append("camera.zoom_udp_port must differ from camera.udp_port")
+    p += _check_range("camera.zoom_hfov_deg", cam["zoom_hfov_deg"], 2, 170)
+    if not p and cam["zoom_udp_port"] and cam["zoom_hfov_deg"] >= cam["hfov_deg"]:
+        p.append("camera.zoom_hfov_deg must be narrower than camera.hfov_deg")
     return p
 
 

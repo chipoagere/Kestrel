@@ -23,6 +23,71 @@ positions are in `sim/people.py`.
    -5   home (0,0)                    40  -> east
 ```
 
+## Quick start
+
+```bash
+./start_sim.sh           # animated people
+./start_sim.sh still     # the old still figures (fallback)
+```
+
+This uses `sim/worlds/kestrel_site.sdf`, our copy of `iris_runway` with a
+second, zoomed camera on the drone. The animated person ("actor" by Mingfei,
+CC BY 4.0) is downloaded from Gazebo Fuel to `~/models/actor` the first time.
+
+### Animated people
+
+The worker and the pacer start by themselves. In the `shell` tab:
+
+```bash
+python3 sim/people.py list                  # scenarios, and any missing files
+python3 sim/people.py play run              # start one
+python3 sim/people.py play pass pace        # or several together
+python3 sim/people.py play all --repeat 3
+```
+
+| Scenario | What happens |
+|---|---|
+| `worker` | walks round inside the pit |
+| `pace` | paces beside the fuel store for 90 s |
+| `run` | runs at 4 m/s to 3 m outside the north fence, then stands there |
+| `pass` | walks past, 6 m outside the north fence |
+| `dig`, `crouch`, `climb`, `carry` | need your own Mixamo files, see below |
+
+Gazebo can't remove an animated person, so each leaves by itself at the end
+of its script. `people.py clear` only removes the still figures.
+
+### Your own animations
+
+Put `dig`, `crouch`, `climb` and `carry` in `sim/actors/` as `.dae`
+(Mixamo: Format *Collada*, Skin *With Skin*). Missing ones are skipped and
+named. `python3 sim/clips.py sim/actors/dig.dae` checks a file's scale and hip
+height. If a `.dae` is broken, download the `.fbx` and run
+`BLENDER=/path/to/blender-4.5/blender sim/convert_fbx.sh dig` (Blender 5 can't
+write `.dae`). They're kept out of git because Mixamo files may not be shared.
+
+### The truth records
+
+Every `play` writes one JSON file per scenario to `sim/truth/`: who did what,
+where (zones), from/to, and start and end times, plus their path. Times come
+twice: `*_sim` is simulator time and always exact. `*_real` and `*_local` are
+clock time, to compare with `intrusions.log`; they're `null` if `people.py`
+was stopped before that moment.
+
+If Gazebo runs slower than real time (`sim_speed` in the file), Kestrel, which
+uses the real clock, sees people move that much slower: at 0.4, a 4 m/s
+runner looks like 1.6 m/s and won't trigger the "running" rule.
+
+### The two cameras
+
+| | Wide (patrol) | Zoomed (also on while investigating) |
+|---|---|---|
+| Picture | 640x480, 57.3 deg | 1280x960, 30 deg |
+| 1.7 m person, 15 m away, drone at 10 m | about 48 px | about 198 px |
+| Same, from the 17 m watch point | about 46 px | about 186 px |
+
+Tracking, positions and the standoff always use the wide view. The lens angles
+in `sim/kestrel_sim.yaml` must match the world file (a test checks this).
+
 ## 0. One-time setup
 
 1. Gazebo needs to find the person meshes. Your `~/models/person` model refers
@@ -115,11 +180,11 @@ this sequence:
 
 ## 4. Known limits (approximate by design)
 
-- **Detection range.** The stock camera has a very wide 115° lens at 640×480,
-  so a person 25 m away is only about 15 px tall and YOLO-nano often misses
-  them. Expect reliable detection within about 15 m. For more range,
-  set `<horizontal_fov>` to `1.0` in `gimbal_small_3d/model.sdf` and
-  `camera: hfov_deg: 57.3` in the config.
+- **Detection range.** The wide view shows a person 25 m away at about 30 px
+  tall. The stock world (`iris_runway.sdf`) uses whatever lens is set in
+  `gimbal_small_3d/model.sdf`, so set `camera: hfov_deg` to match if you fly it.
+- **IDs can change.** When the drone swings round, the tracker may give the same
+  person a new ID, and Kestrel then "loses" the one it was watching.
 - **Ground positions** assume flat ground and a level, stabilised camera.
   Expect a few metres of error, more when the person is far away or the drone
   is turning. Zones should be comfortably bigger than that.

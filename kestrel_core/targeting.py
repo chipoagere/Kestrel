@@ -36,6 +36,16 @@ class CameraModel:
         return (self.width / 2) / math.tan(math.radians(self.hfov_deg) / 2)
 
 
+def to_other_lens(u: float, v: float, a: CameraModel, b: CameraModel) -> Point:
+    """Where a point seen at pixel (u, v) by camera `a` appears in camera `b`.
+
+    Only for two lenses at the same spot pointing the same way: then the
+    picture is the same, just scaled about the centre by the focal lengths.
+    """
+    k = b.focal_px / a.focal_px
+    return b.width / 2 + (u - a.width / 2) * k, b.height / 2 + (v - a.height / 2) * k
+
+
 def pixel_to_ground(u: float, v: float, cam: CameraModel, drone: Point, alt: float,
                     heading_deg: float, pitch_deg: float,
                     max_range_m: float = 200.0) -> Point | None:

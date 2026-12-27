@@ -52,6 +52,7 @@ POSITION_STALE_S = 5
 PERCEPTION_GRACE_S = 30        # YOLO takes a while to load at start-up
 SPOT_RADIUS_M = 15             # "same place" for the don't-reinvestigate rule
 MODE_GRACE_S = 2               # mode reports can flicker during a change
+ZOOM_WAIT_S = 3.0              # how long a clip waits for the zoomed view to start
 SCAN_TURNS = 4                 # 4 x 90 deg = a full look around
 
 RANK = {level: i for i, level in enumerate(LEVELS)}
@@ -67,7 +68,7 @@ def _local_minute() -> int:
 
 class Mission:
     def __init__(self, cfg: Config, flight, assessor: Assessor, alerts, perception_ok,
-                 clock=time.monotonic, minute_of_day=_local_minute):
+                 clock=time.monotonic, minute_of_day=_local_minute, set_zoom=lambda on: None):
         self.cfg = cfg
         self.flight = flight
         self.assessor = assessor
@@ -75,6 +76,9 @@ class Mission:
         self.perception_ok = perception_ok      # (now) -> bool
         self.clock = clock
         self.minute_of_day = minute_of_day
+        self.set_zoom = set_zoom                # turn the zoomed view on or off
+        self._clip_size = None                  # (width, height) of the clip being recorded
+        self._close_up_saved = False
         self.inv_alt = max(cfg.patrol_altitude_m, cfg.min_investigate_alt_m)
         self.patrol_pitch = cfg.gimbal_pitch_deg
 
@@ -149,6 +153,8 @@ class Mission:
         self._entered = self.clock()
         self._last_send = -math.inf
         self.alerts.info(f"STATE {old.name if old else '-'} -> {state.name}")
+        # Wide for patrol, zoomed as well for a closer look at someone.
+        self.set_zoom(state in (State.INVESTIGATE, State.OBSERVE))
         on_enter = getattr(self, f"_on_{state.name.lower()}", None)
         if on_enter:
             on_enter()
@@ -192,8 +198,8 @@ class Mission:
             self.evidence_seq[d.track_id] = getattr(report, "seq", None)
             if report.frame is not None:
                 self.evidence[d.track_id] = report.frame
-        if self.state == State.OBSERVE and report.frame is not None:
-            self.alerts.add_frame(report.frame)
+        if self.state == State.OBSERVE:
+            self._record(report)
 
     def _forget_old(self, now) -> None:
         for tid in [t for t, h in self.tracks.items() if now - h.last_seen > TRACK_FORGET_S]:
@@ -381,12 +387,47 @@ class Mission:
         self._observe_until = self.clock() + self.cfg.observe_seconds
         h = self.tracks[self.target_id]
         frame = self.evidence.get(self.target_id)
-        if frame is not None:
-            self.alerts.start_clip(self.target_id, (frame.shape[1], frame.shape[0]))
+        self._clip_size = None
+        self._close_up_saved = False
+        # With a zoom camera, _record starts the clip once the zoomed view is up.
+        if frame is not None and not self.cfg.camera["zoom_udp_port"]:
+            self._start_clip(frame)
         self.alerts.alert(self.target_id, self.assessments[self.target_id], self._where(h),
                           frame, self.boxes.get(self.target_id),
                           frame_no=self.evidence_seq.get(self.target_id),
                           note=f"observing for {self.cfg.observe_seconds:g} s")
+
+    def _start_clip(self, frame) -> None:
+        self._clip_size = (frame.shape[1], frame.shape[0])
+        self.alerts.start_clip(self.target_id, self._clip_size)
+
+    def _record(self, report) -> None:
+        """Add this moment to the clip, zoomed if we can, and save one close-up."""
+        if self._clip_size is None:
+            if report.zoom_frame is not None:
+                self._start_clip(report.zoom_frame)
+            elif report.frame is not None and self.clock() - self._entered > ZOOM_WAIT_S:
+                self._start_clip(report.frame)
+        # One clip can't change picture size, so stick with the view it began in.
+        for f in (report.zoom_frame, report.frame):
+            if f is not None and (f.shape[1], f.shape[0]) == self._clip_size:
+                self.alerts.add_frame(f)
+                break
+        close = self._close_up()
+        if close is not None and not self._close_up_saved:
+            self._close_up_saved = True
+            path = self.alerts.snapshot(close[0], self.target_id,
+                                        self.assessments[self.target_id].level, close[1], suffix="_zoom")
+            if path:
+                self.alerts.info(f"close-up saved: {path}")
+
+    def _close_up(self):
+        """(zoomed picture, target's box in it) if the latest one shows them."""
+        r = self.last_report
+        if r is None or r.zoom_frame is None:
+            return None
+        return next(((r.zoom_frame, d.zoom_box) for d in r.detections
+                     if d.track_id == self.target_id and d.zoom_box is not None), None)
 
     def _tick_observe(self, tel, now) -> None:
         if self._lost_or_blind(now):
