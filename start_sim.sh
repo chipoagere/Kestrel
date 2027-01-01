@@ -22,6 +22,8 @@ export GZ_SIM_RESOURCE_PATH=$HOME/models:$GZ_SIM_RESOURCE_PATH
 
 # Start fresh if an old session is still running
 tmux kill-session -t $SESSION 2>/dev/null || true
+sleep 1
+sim/free_ports.sh 5760 5762 5763 5770
 
 echo "Starting Gazebo..."
 # The simulator and its window start separately. Started as one command, each
@@ -54,7 +56,16 @@ tmux new-window -t "$SESSION:" -n sitl \
 # SITL's own ports accept one client per run; MAVProxy's accepts reconnects.
 
 # Wait until ArduPilot opens the port Kestrel connects to
-until ss -ltn | grep -q ':5762 '; do sleep 2; done
+TRIES=0
+until ss -ltn | grep -q ':5762 '; do
+  TRIES=$((TRIES + 1))
+  if [ $TRIES -gt 90 ] || tmux capture-pane -p -t $SESSION:sitl | grep -q "MAVProxy exited"; then
+    echo "ArduPilot did not start. Its last lines were:"
+    tmux capture-pane -J -p -t $SESSION:sitl | grep -v '^$' | tail -8
+    exit 1
+  fi
+  sleep 2
+done
 echo "ArduPilot is up. Giving it time to get a GPS lock..."
 sleep 20
 
