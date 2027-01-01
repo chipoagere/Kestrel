@@ -274,3 +274,21 @@ def test_drone_clock_comes_from_its_position_messages():
     f = Flight("tcp:none", None, log=lambda m: None)
     f._handle(SimpleNamespace(get_type=lambda: "LOCAL_POSITION_NED", x=1.0, y=2.0, time_boot_ms=61500), 5.0)
     assert f.telemetry().t_boot == 61.5
+
+
+def test_alert_saves_the_picture_it_was_made_from(tmp_path):
+    taken = []
+    def photo(frame, person, level, box):
+        taken.append((frame, person, level, box))
+        return f"snapshots/{level}.jpg"
+    reader = BehaviourReader(paths.site(), records.Records(str(tmp_path), 30), lambda t: None,
+                             lambda: paths.NIGHT, photo=photo)
+    for i in range(1000):
+        r = report(i / 5)
+        reader.process([r])
+        if taken and len(taken) == 1 and taken[0][0] is not None:
+            assert taken[0][0] is r.frame
+            taken[0] = (None, *taken[0][1:])
+    assert [t[1:] for t in taken] == [(7, "WATCH", (300, 200, 320, 260)), (7, "CHECK", (300, 200, 320, 260))]
+    saved = records.read(reader.records.alerts_path)
+    assert [a["photo"] for a in saved] == ["snapshots/WATCH.jpg", "snapshots/CHECK.jpg"]

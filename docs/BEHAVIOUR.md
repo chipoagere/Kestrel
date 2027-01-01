@@ -15,6 +15,9 @@ python3 read_behaviour.py alerts        # alerts from real runs
 python3 read_behaviour.py review ID --by "Your name" --verdict real --note "..."
 ```
 
+Alerts also show in Kestrel Control, with a photo and review buttons
+(`./kestrel-control --demo` shows pretend ones).
+
 With `./start_sim.sh linger` (one person by the fence, and a runner) it runs by itself, and its lines start with `BEHAVIOUR`.
 
 ## Staying near the fence

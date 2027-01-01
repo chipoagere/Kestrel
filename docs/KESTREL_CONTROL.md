@@ -60,6 +60,8 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 | `config.yaml` (or `--config`) | Perimeter and zones to show until Kestrel has flown |
 | `tracks/` | Reads where the drone was, one file per day |
 | `intrusions.log` | Reads alerts, and picks up new ones every second |
+| `behaviour/alerts.jsonl` | Reads the behaviour reader's alerts, every second |
+| `behaviour/reviews.jsonl` | Saves your answers to those alerts, with your name |
 | `snapshots/` | Shows the photo for each alert |
 | `reviews.jsonl` | Saves your answers, one line per click; the last answer wins |
 | `kestrel_control.yaml` | Site location, tile source and map style for this computer |
@@ -67,6 +69,17 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 **Demo mode** shows a SIMULATED banner and uses a pretend drone and pretend
 alerts. It doesn't open a MAVLink link, read `intrusions.log` or save any
 answers.
+
+## Alerts from the behaviour reader
+
+WATCH, CHECK and ALERT entries come from the [behaviour reader](BEHAVIOUR.md);
+LOW, MEDIUM and HIGH come from the older scoring. Both are in one list, newest
+first. Click one to see its sentence, its confidence and why, the points behind
+it and its photo. Its pin is on the map.
+
+Type your name next to **REVIEWED BY** before answering. It's saved with every
+answer, and asked for again each time the app opens. REPORTS covers only the
+older scoring for now.
 
 ## Which perimeter is shown
 

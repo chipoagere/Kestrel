@@ -92,7 +92,7 @@ class _Mark(QGraphicsItem):
                 p.setPen(QPen(QColor(COLOURS["text"]), 1.6))
                 p.drawPolygon(chevron)
         else:
-            ring = QColor(COLOURS["alert"]) if self.level in ("HIGH", "MEDIUM") else QColor(COLOURS["muted"])
+            ring = QColor(COLOURS["alert"]) if self.level in ("HIGH", "MEDIUM", "CHECK", "ALERT") else QColor(COLOURS["muted"])
             r = 13 if self.selected else 10
             p.setPen(QPen(CASING, 4))
             p.setBrush(Qt.NoBrush)

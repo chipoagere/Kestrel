@@ -139,7 +139,7 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     # decides, and every move still goes through the safety gate.
     behaviour = BehaviourReader(cfg, behaviour_records.Records(
         os.path.join(os.path.dirname(alerts.log_path), behaviour_records.DIRNAME),
-        cfg.behaviour["keep_days"]), say=alerts.info)
+        cfg.behaviour["keep_days"]), say=alerts.info, photo=alerts.snapshot)
     mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy,
                       set_zoom=perception.set_zoom, worth_watching=behaviour.worth_watching)
     window = Window(show_window)

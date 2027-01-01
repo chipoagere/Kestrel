@@ -22,10 +22,13 @@ def _local_minute() -> int:
 
 
 class BehaviourReader:
-    def __init__(self, cfg, records=None, say=print, minute_of_day=_local_minute):
+    def __init__(self, cfg, records=None, say=print, minute_of_day=_local_minute,
+                 photo=lambda frame, person, level, box: None):
         self.cfg, self.records, self.say = cfg, records, say
         self.s = cfg.behaviour
         self.minute_of_day = minute_of_day
+        self.photo = photo                      # saves a picture, returns its path or None
+        self._report_now = None                 # the camera report being read
         self.people: dict[int, PersonTrack] = {}
         # (person, behaviour) -> [highest level reported, when it was last seen going on]
         self.told: dict[tuple[int, str], list] = {}
@@ -48,7 +51,9 @@ class BehaviourReader:
             return
         try:
             for r in reports:
+                self._report_now = r
                 self.observe(*self.from_report(r))
+            self._report_now = None             # don't hold on to the picture
         except Exception as e:
             self.broken = True
             self._watch.clear()
@@ -149,6 +154,12 @@ class BehaviourReader:
             return True
         return False
 
+    def _save_photo(self, person: int, level: str) -> str | None:
+        """The very frame that led to the alert, with the person boxed."""
+        r = self._report_now
+        box = next((d.box for d in r.detections if d.track_id == person), None) if r else None
+        return self.photo(r.frame, person, level, box) if box and r.frame is not None else None
+
     def _report(self, person: int, b, s) -> str | None:
         if b.name == recognise.CANT_TELL:
             self.say(f"behaviour: can't tell what person #{person} is doing "
@@ -161,6 +172,7 @@ class BehaviourReader:
                 "person": person, "level": s.level, "text": text, "behaviour": b.name,
                 "place": b.place or b.towards, "north": round(b.position[0], 1), "east": round(b.position[1], 1),
                 "watched_s": round(b.watched_s), "span_s": round(b.span_s),
-                "confidence": b.confidence, "points": s.points, "why": s.why})
+                "confidence": b.confidence, "doubts": b.doubts,
+                "photo": self._save_photo(person, s.level), "points": s.points, "why": s.why})
         self.say(f"BEHAVIOUR {text}" + (f" [{alert_id}]" if alert_id else ""))
         return text

@@ -12,7 +12,8 @@ import time
 
 import cv2
 
-LEVEL_COLOURS = {"LOW": (0, 200, 0), "MEDIUM": (0, 165, 255), "HIGH": (0, 0, 255)}  # BGR
+LEVEL_COLOURS = {"LOW": (0, 200, 0), "MEDIUM": (0, 165, 255), "HIGH": (0, 0, 255),       # BGR
+                 "WATCH": (0, 200, 0), "CHECK": (0, 165, 255), "ALERT": (0, 0, 255)}
 HUMAN_NOTE = "For human review: Kestrel only observes and records."
 
 

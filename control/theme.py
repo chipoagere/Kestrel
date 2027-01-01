@@ -25,7 +25,8 @@ COLOURS = {
     "faint": "#6E6E76",
 }
 
-LEVEL_COLOURS = {"LOW": COLOURS["muted"], "MEDIUM": COLOURS["text"], "HIGH": COLOURS["alert"]}
+LEVEL_COLOURS = {"LOW": COLOURS["muted"], "MEDIUM": COLOURS["text"], "HIGH": COLOURS["alert"],
+                 "WATCH": COLOURS["muted"], "CHECK": COLOURS["text"], "ALERT": COLOURS["alert"]}
 ZONE_STYLE = {   # (outline, fill, fill alpha 0-255, dashed)
     "work_area": (COLOURS["muted"], COLOURS["border"], 150, False),
     "restricted": (COLOURS["alert"], COLOURS["alert"], 40, False),

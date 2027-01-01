@@ -37,12 +37,18 @@ class Alert:
     lat_lon: tuple[float, float] | None = None
     simulated: bool = False
     frame_no: int | None = None            # camera frame, logged since reports were added
+    # Only for alerts from the behaviour reader (see behaviour_log.py):
+    alert_id: str = ""
+    behaviour: str = ""                    # "staying near the fence", "running"
+    sentence: str = ""
+    confidence: str = ""
+    doubts: list[str] = field(default_factory=list)     # why confidence isn't higher
 
     @property
     def key(self) -> str:
         """Stable id for saving a review. The same person can trigger several
         alerts, so the time and level are part of it."""
-        return f"{self.stamp}|{self.person}|{self.level}"
+        return self.alert_id or f"{self.stamp}|{self.person}|{self.level}"
 
 
 @dataclass

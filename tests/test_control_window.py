@@ -30,14 +30,16 @@ def no_network(monkeypatch):
     return started
 
 
-def _window(tmp_path, demo=False, config=None, home=None, settings=None):
-    return qt_app.MainWindow(demo=demo, address="tcp:192.168.1.50:5763",
+def _window(tmp_path, demo=False, config=None, home=None, settings=None, reviewer="Guard A"):
+    w = qt_app.MainWindow(demo=demo, address="tcp:192.168.1.50:5763",
                              config_path=config or str(tmp_path / "none.yaml"),
                              settings_path=settings or str(tmp_path / "kestrel_control.yaml"),
                              home=home, cache_dir=str(tmp_path / "tiles"),
                              log_path=str(tmp_path / "intrusions.log"),
                              snapshot_dir=str(tmp_path / "snapshots"),
                              reviews_path=str(tmp_path / "reviews.jsonl"))
+    w.reviewer.setText(reviewer)
+    return w
 
 
 def test_live_window_reads_log_and_saves_review(app, tmp_path, no_network):
@@ -49,7 +51,7 @@ def test_live_window_reads_log_and_saves_review(app, tmp_path, no_network):
     assert w.photo.text() == "PHOTO NOT FOUND"
     w.btn_real.click()
     rec = json.loads((tmp_path / "reviews.jsonl").read_text())
-    assert rec["verdict"] == "real" and rec["level"] == "HIGH"
+    assert rec["verdict"] == "real" and rec["level"] == "HIGH" and rec["by"] == "Guard A"
     assert "REAL" in w.list.currentItem().text()
     w.btn_false.click()
     assert not w.btn_real.isChecked() and w.btn_false.isChecked()
@@ -618,4 +620,95 @@ def test_no_link_reason_is_on_screen_until_connected(app, tmp_path, no_network):
     w.link._tel.t_heartbeat = time.monotonic()
     w._tick()
     assert "LIVE" in w.v_link.text() and w.link_help.text() == ""
+    w.close()
+
+
+# ---------- alerts from the behaviour reader ----------
+
+def _behaviour_alert(tmp_path, **kw):
+    """Written by the real recorder, so the two sides can't drift apart."""
+    from kestrel_core.behaviour.records import Records
+    rec = Records(str(tmp_path / "behaviour"), 30, now=lambda: kw.pop("when", 1_800_000_000.0))
+    return rec, rec.alert({
+        "person": 7, "level": "CHECK", "behaviour": "staying near the fence", "place": "north fence",
+        "text": "CHECK: one person has stayed within 5 m of the north <fence> for 3 minutes, outside "
+                "working hours. Confidence: medium (position only known to about 3 m).",
+        "north": 42.0, "east": 14.0, "confidence": "medium", "doubts": ["position only known to about 3 m"],
+        "why": ["+2 near the fence for 181 s", "+1 outside working hours"], "photo": None, **kw})
+
+
+def test_behaviour_alert_shows_its_sentence_confidence_and_points(app, tmp_path, no_network):
+    _, alert_id = _behaviour_alert(tmp_path)
+    w = _window(tmp_path)
+    assert w.list.count() == 1 and "CHECK" in w.list.item(0).text() and "FENCE" in w.list.item(0).text()
+    shown = w.d_reasons.text()
+    assert "One person has stayed within 5 m of the north &lt;fence&gt; for 3 minutes" in shown
+    assert shown.count("Confidence: medium (position only known to about 3 m)") == 1
+    assert "+2" in shown and "Near the fence for 181 s" in shown
+    assert w.d_level.text() == "Check" and "BEHAVIOUR READER" in w.d_meta.text()
+    assert alert_id in w.map._pins
+    w.close()
+
+
+def test_behaviour_review_is_saved_with_the_name_where_the_command_looks(app, tmp_path, no_network):
+    from kestrel_core.behaviour import records
+    rec, alert_id = _behaviour_alert(tmp_path)
+    w = _window(tmp_path)
+    w.btn_false.click()
+    saved = records.read(rec.reviews_path)
+    assert [(r["alert"], r["by"], r["verdict"]) for r in saved] == [(alert_id, "Guard A", "false")]
+    assert not (tmp_path / "reviews.jsonl").exists()
+    assert "BY GUARD A" in w.d_verdict.text()
+    w.close()
+    again = _window(tmp_path, reviewer="")
+    assert "FALSE ALARM" in again.d_verdict.text() and "BY GUARD A" in again.d_verdict.text()
+    again.close()
+
+
+def test_no_answer_is_saved_without_a_name(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text(LINE)
+    w = _window(tmp_path, reviewer="  ")
+    w.btn_real.click()
+    assert not (tmp_path / "reviews.jsonl").exists() and not w.btn_real.isChecked()
+    assert "Type your name" in w.statusBar().currentMessage()
+    w.close()
+
+
+def test_both_kinds_of_alert_are_listed_by_time_and_new_ones_arrive(app, tmp_path, no_network):
+    stamp = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(1_800_000_000 + 60))
+    (tmp_path / "intrusions.log").write_text(LINE + LINE.replace("2026-12-15 20:19:41", stamp))
+    _behaviour_alert(tmp_path)
+    w = _window(tmp_path)
+    words = [w.list.item(i).text().split()[0] for i in range(w.list.count())]
+    assert words == ["HIGH", "CHECK", "HIGH"]               # the behaviour alert is in the middle
+    _behaviour_alert(tmp_path, person=9, level="ALERT", when=1_800_000_500.0)
+    w._poll_log()
+    assert w.list.item(0).text().startswith("ALERT")
+    w.close()
+
+
+def test_refresh_clears_behaviour_alerts_and_show_old_brings_them_back(app, tmp_path, no_network):
+    (tmp_path / "intrusions.log").write_text("")
+    _behaviour_alert(tmp_path)
+    w = _window(tmp_path)
+    w._clear_alerts()
+    assert w.list.count() == 0
+    w._show_old()
+    assert w.list.count() == 1
+    w.close()
+
+
+def test_damaged_behaviour_lines_are_skipped():
+    from control import behaviour_log
+    for line in ("", "{", "[]", "3", "null", '{"level": "CHECK"}',
+                 '{"id": "1", "level": "THIEF", "text": "x", "time": "", "person": 1, "north": 0, "east": 0}'):
+        assert behaviour_log.parse(line) is None
+
+
+def test_demo_shows_behaviour_alerts_too(app, tmp_path, no_network):
+    w = _window(tmp_path, demo=True, reviewer="")
+    w._t0 -= 30
+    w._tick()
+    texts = [w.list.item(i).text() for i in range(w.list.count())]
+    assert any("CHECK" in t for t in texts) and all(t.startswith("SIM") for t in texts)
     w.close()

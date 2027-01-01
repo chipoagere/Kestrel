@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
 from kestrel_core import active_site
+from kestrel_core.behaviour import records as behaviour_records
 from kestrel_core.config import Config, ConfigError, load
 from kestrel_core.track import DIRNAME as TRACK_DIR, TrackStore, sample_from
 
@@ -24,6 +25,7 @@ from . import geo
 from . import settings as settings_mod
 from . import site
 from .alerts_log import Alert, LogData, LogTail, resolve_snapshot
+from .behaviour_log import BehaviourTail
 from .cleared import Cleared
 from .demo import DemoAlerts, DemoDrone
 from .link import DEFAULT_ADDRESS, WatchLink, link_health
@@ -111,6 +113,17 @@ def format_reasons(reasons: list[str]) -> str:
     return f"<table cellspacing='0'>{''.join(rows)}</table>" if rows else "none given"
 
 
+def format_behaviour(a: Alert) -> str:
+    """The behaviour reader's sentence, how sure it is and why, then its points."""
+    sure = f"Confidence: {a.confidence}" + (f" ({'; '.join(a.doubts)})" if a.doubts else "")
+    return (f"<div>{html.escape(a.sentence)}</div>"
+            f"<div style='color:{COLOURS['muted']}; margin:6px 0'>{html.escape(sure)}</div>"
+            + format_reasons(a.reasons))
+
+
+SHORT_BEHAVIOUR = {"staying near the fence": "FENCE", "running": "RUN"}
+
+
 class MainWindow(QMainWindow):
     def __init__(self, *, demo: bool, address: str = DEFAULT_ADDRESS,
                  config_path: str, log_path: str, snapshot_dir: str, reviews_path: str,
@@ -128,10 +141,15 @@ class MainWindow(QMainWindow):
         self.alerts: dict[str, Alert] = {}
         self.log_data = LogData()            # everything read from the log, for REPORTS
         self.link: WatchLink | None = None
-        self.reviews = Reviews(None if demo else reviews_path)
+        # Only read here, and only its reviews file is ever added to.
+        self.behaviour = None if demo else behaviour_records.Records(
+            os.path.join(self.log_dir, behaviour_records.DIRNAME), keep_days=30)
+        self.reviews = Reviews(None if demo else reviews_path, self.behaviour)
         self.cleared = Cleared(None if demo or not settings_path else
                                os.path.splitext(settings_path)[0] + "_cleared.txt")
         self.tail = None if demo else LogTail(log_path)
+        self.behaviour_tail = None if demo else BehaviourTail(self.behaviour.alerts_path)
+        self._demo_alerts: list[Alert] = []
         self.tracks = TrackStore(None if demo else os.path.join(self.log_dir, TRACK_DIR))
         self._demo_track_t = 0.0
         self._t0 = time.monotonic()
@@ -466,7 +484,7 @@ class MainWindow(QMainWindow):
         self.photo.setFont(mono(7.5, 400, 112))
         self.photo.setObjectName("photo")
         self.photo.setAlignment(Qt.AlignCenter)
-        self.photo.setMinimumHeight(170)
+        self.photo.setMinimumHeight(130)
         self.photo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         c.addWidget(self.photo, 1)
         c.addWidget(_label("REASONS", mono(7, 500, 140), "cap"))
@@ -476,7 +494,19 @@ class MainWindow(QMainWindow):
         self.d_reasons.setTextFormat(Qt.RichText)
         c.addWidget(self.d_reasons)
         self.d_verdict = _label("", mono(7, 400, 118), "cap")
+        self.d_verdict.setWordWrap(True)
         c.addWidget(self.d_verdict)
+        who = QHBoxLayout()
+        who.setSpacing(10)
+        who.addWidget(_label("REVIEWED BY", mono(7, 400, 118), "cap"))
+        self.reviewer = QLineEdit()
+        self.reviewer.setFont(sans(10))
+        self.reviewer.setMaxLength(60)
+        self.reviewer.setPlaceholderText("your name")
+        self.reviewer.setToolTip("Saved with each answer. Asked for again each time the app opens,\n"
+                                 "so one guard's answers aren't saved under another's name.")
+        who.addWidget(self.reviewer, 1)
+        c.addLayout(who)
         row = QHBoxLayout()
         row.setSpacing(10)
         self.btn_real = QPushButton("Real threat")
@@ -646,7 +676,9 @@ class MainWindow(QMainWindow):
             due = self.demo_alerts.due(t)
             for a in due:
                 self._add_alert(a)
-                self.log_data.add(a)
+                self._demo_alerts.append(a)
+                if not a.behaviour:               # reports cover the older scoring only
+                    self.log_data.add(a)
             if due:
                 self.reports.set_data(self.log_data)
         elif self.link:
@@ -711,7 +743,7 @@ class MainWindow(QMainWindow):
         for item in new.order:
             self.log_data.add(item)
         alerts, warnings = new.alerts, new.warnings
-        for a in alerts:
+        for a in alerts + self.behaviour_tail.read_new_alerts():
             self._add_alert(a)
         if new.order or self.tail.restarted:
             self.reports.set_data(self.log_data)
@@ -791,10 +823,11 @@ class MainWindow(QMainWindow):
         self.list.clear()
         self.list.blockSignals(False)
         if self.demo:                             # demo alerts live only in memory
-            for a in self.log_data.alerts:
+            for a in self._demo_alerts:
                 self._add_alert(a)
         else:
-            self.reviews = Reviews(self.reviews.path)
+            self.reviews = Reviews(self.reviews.path, self.behaviour)
+            self.behaviour_tail = BehaviourTail(self.behaviour.alerts_path)
             self.reports.reviews = self.reviews
             self.tail = LogTail(self.tail.path)
             self.log_data = LogData()
@@ -812,7 +845,11 @@ class MainWindow(QMainWindow):
         item = QListWidgetItem()
         item.setData(Qt.UserRole, a.key)
         self._style_item(item, a)
-        self.list.insertItem(0, item)             # newest first
+        # Newest first. Two files feed this list, so find the place by time.
+        row = 0
+        while row < self.list.count() and self.alerts[self.list.item(row).data(Qt.UserRole)].stamp > a.stamp:
+            row += 1
+        self.list.insertItem(row, item)
         self.map.add_alert(a.key, a.level, a.north_east)
         if self.list.currentItem() is None:
             self.list.setCurrentItem(item)
@@ -822,7 +859,8 @@ class MainWindow(QMainWindow):
         verdict = self.reviews.get(a.key)
         mark = {"real": "REAL", "false": "FALSE", None: "NEW"}[verdict]
         sim = "SIM " if a.simulated else ""
-        item.setText(f"{sim}{a.level:<7}#{a.person:<4}{a.stamp[5:16]}   {mark}")
+        kind = SHORT_BEHAVIOUR.get(a.behaviour, a.behaviour.upper()[:6])
+        item.setText(f"{sim}{a.level:<7}#{a.person:<4}{a.stamp[5:16]}   {mark:<6}{kind}".rstrip())
         item.setForeground(QColor(LEVEL_COLOURS.get(a.level, COLOURS["text"])
                                   if verdict is None else COLOURS["faint"]))
 
@@ -853,13 +891,15 @@ class MainWindow(QMainWindow):
             self._pix = None
             return
         prefix = "Simulated " if a.simulated else ""
-        self.d_level.setText(f"{prefix}{a.level.title()} alert")
+        self.d_level.setText(f"{prefix}{a.level.title()}" + ("" if a.behaviour else " alert"))
         _set_colour(self.d_level, LEVEL_COLOURS.get(a.level, COLOURS["text"]))
-        meta = f"{a.stamp}  \u00b7  PERSON #{a.person}<br>{html.escape(a.where.upper())}"
+        meta = f"BEHAVIOUR READER  \u00b7  {a.behaviour.upper()}<br>" if a.behaviour else ""
+        meta += f"{a.stamp}  \u00b7  PERSON #{a.person}<br>{html.escape(a.where.upper())}"
         if a.notes:
             meta += "<br>" + html.escape(" \u00b7 ".join(a.notes).upper())
         self.d_meta.setText(meta)
-        self.d_reasons.setText(format_reasons([r for r in a.reasons if r != "SIMULATED"]))
+        self.d_reasons.setText(format_behaviour(a) if a.behaviour else
+                               format_reasons([r for r in a.reasons if r != "SIMULATED"]))
         self._show_photo(a)
         self._show_verdict(a)
 
@@ -880,17 +920,27 @@ class MainWindow(QMainWindow):
         v = self.reviews.get(a.key)
         self.btn_real.setChecked(v == "real")
         self.btn_false.setChecked(v == "false")
-        where = "DEMO ONLY, NOT SAVED" if self.demo else "SAVED"
-        self.d_verdict.setText(f"YOUR ANSWER  \u00b7  {VERDICT_TEXT[v]}" + (f"  \u00b7  {where}" if v else ""))
+        where = "NOT SAVED (DEMO)" if self.demo else "SAVED"
+        by = self.reviews.by(a.key)
+        if v and by:
+            where += f"  \u00b7  BY {by.upper()}"
+        self.d_verdict.setText(f"ANSWER  \u00b7  {VERDICT_TEXT[v]}" + (f"  \u00b7  {where}" if v else ""))
 
     def _review(self, verdict: str) -> None:
         item = self.list.currentItem()
         if not item:
             return
         a = self.alerts[item.data(Qt.UserRole)]
+        by = self.reviewer.text().strip()
+        if not by and not self.demo:
+            self._show_verdict(a)                 # put the buttons back as they were
+            self.reviewer.setFocus()
+            self.statusBar().showMessage("Type your name next to REVIEWED BY first, then answer. "
+                                         "Nothing was saved.", 15000)
+            return
         try:
-            self.reviews.set(a, verdict)
-        except OSError as e:
+            self.reviews.set(a, verdict, by)
+        except (OSError, ValueError) as e:
             self.statusBar().showMessage(f"Could not save your answer: {e}", 15000)
         self._style_item(item, a)
         self._show_verdict(a)
