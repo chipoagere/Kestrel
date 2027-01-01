@@ -26,7 +26,16 @@ tmux kill-session -t $SESSION 2>/dev/null || true
 echo "Starting Gazebo..."
 # The simulator and its window start separately. Started as one command, each
 # can end up waiting for the other forever.
-tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -s -v4 -r sim/worlds/kestrel_site.sdf; bash"
+# Retried because tmux may still be shutting down the old session, and then
+# says "server exited unexpectedly".
+start_gazebo() {
+  tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -s -v4 -r sim/worlds/kestrel_site.sdf; bash"
+}
+for TRY in 1 2 3 4 5; do
+  if start_gazebo 2>/dev/null; then break; fi
+  if [ "$TRY" = 5 ]; then start_gazebo || exit 1; fi      # last go: show the error and stop
+  sleep 1
+done
 tmux new-window -d -t "$SESSION:" -n view "gz sim -g -v4; bash"
 
 # Wait until the drone's cameras exist, then switch their streams on:
