@@ -50,9 +50,9 @@ sleep 20
 
 echo "Adding test people..."
 if [ "$PEOPLE" = animated ]; then
-  # On site for a long while; start "run" and "pass" yourself when you want them
+  # Everyone, repeating for a long while. Ones with missing files are skipped.
   tmux new-window -t "$SESSION:" -n people \
-    "cd ~/kestrel && python3 sim/people.py play worker pace --repeat 20; bash"
+    "cd ~/kestrel && python3 sim/people.py play all --repeat 20; bash"
 else
   python3 sim/people.py spawn
 fi

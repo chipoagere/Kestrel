@@ -36,7 +36,8 @@ CC BY 4.0) is downloaded from Gazebo Fuel to `~/models/actor` the first time.
 
 ### Animated people
 
-The worker and the pacer start by themselves. In the `shell` tab:
+Everyone in the table below starts by themselves and repeats 20 times. To add
+someone again later, in the `shell` tab:
 
 ```bash
 python3 sim/people.py list                  # scenarios, and any missing files
