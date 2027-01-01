@@ -712,3 +712,17 @@ def test_demo_shows_behaviour_alerts_too(app, tmp_path, no_network):
     texts = [w.list.item(i).text() for i in range(w.list.count())]
     assert any("CHECK" in t for t in texts) and all(t.startswith("SIM") for t in texts)
     w.close()
+
+
+def test_photo_and_reasons_do_not_overlap_on_a_short_window(app, tmp_path, no_network):
+    _behaviour_alert(tmp_path)
+    w = _window(tmp_path)
+    w.show()
+    w.btn_real.click()
+    w.resize(w.minimumSizeHint())
+    for _ in range(5):
+        app.processEvents()
+    caption = next(x for x in w.detail_card.findChildren(QtWidgets.QLabel) if x.text() == "REASONS")
+    assert w.photo.geometry().bottom() < caption.geometry().top()
+    assert w.d_reasons.geometry().bottom() < w.d_verdict.geometry().top()
+    w.close()

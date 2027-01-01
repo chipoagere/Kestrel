@@ -474,6 +474,7 @@ class MainWindow(QMainWindow):
         lay.addWidget(card)
 
         card, c = _card()
+        self.detail_card = card
         c.setSpacing(12)
         self.d_level = _label("No alert selected", sans(24, 200, 104))
         c.addWidget(self.d_level)
@@ -484,7 +485,7 @@ class MainWindow(QMainWindow):
         self.photo.setFont(mono(7.5, 400, 112))
         self.photo.setObjectName("photo")
         self.photo.setAlignment(Qt.AlignCenter)
-        self.photo.setMinimumHeight(130)
+        self.photo.setMinimumHeight(90)
         self.photo.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         c.addWidget(self.photo, 1)
         c.addWidget(_label("REASONS", mono(7, 500, 140), "cap"))
@@ -926,6 +927,14 @@ class MainWindow(QMainWindow):
             where += f"  \u00b7  BY {by.upper()}"
         self.d_verdict.setText(f"ANSWER  \u00b7  {VERDICT_TEXT[v]}" + (f"  \u00b7  {where}" if v else ""))
 
+        self._fit_details()
+
+    def _fit_details(self) -> None:
+        """Qt's own minimum height ignores how far the text wraps, which let
+        the photo and the reasons overlap on a short window."""
+        card = self.detail_card
+        card.setMinimumHeight(max(0, card.layout().totalHeightForWidth(card.width())))
+
     def _review(self, verdict: str) -> None:
         item = self.list.currentItem()
         if not item:
@@ -956,6 +965,7 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        self._fit_details()
         if self._pix is not None:
             self.photo.setPixmap(self._pix.scaled(self.photo.size(), Qt.KeepAspectRatio,
                                                   Qt.SmoothTransformation))
