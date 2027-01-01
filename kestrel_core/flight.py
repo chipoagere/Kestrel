@@ -45,6 +45,9 @@ class Telemetry:
     # None when the gimbal refused our command and isn't reporting an angle,
     # so nobody estimates ground positions from a pitch it isn't at.
     gimbal_pitch_deg: float | None = 0.0
+    # Seconds on the drone's own clock. In the simulator this is simulator
+    # time, which can run much slower than this computer's clock.
+    t_boot: float | None = None
     t_position: float = 0.0                # monotonic time of last update
     t_battery: float = 0.0
     t_heartbeat: float = 0.0
@@ -145,6 +148,7 @@ class Flight:
                     t.t_heartbeat = now
             elif kind == "LOCAL_POSITION_NED":
                 t.north, t.east = msg.x, msg.y
+                t.t_boot = msg.time_boot_ms / 1000
                 t.t_position = now
             elif kind == "GLOBAL_POSITION_INT":
                 t.alt = msg.relative_alt / 1000

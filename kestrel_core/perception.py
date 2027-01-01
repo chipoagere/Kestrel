@@ -58,6 +58,7 @@ class FrameReport:
     frame: object = None        # BGR image with boxes drawn
     seq: int | None = None      # frame number since start, None when unknown
     zoom_frame: object = None   # zoomed view with boxes drawn, None when it's off
+    pose: object = None         # the drone's Telemetry when the frame was read
 
 
 class ZoomReader(threading.Thread):
@@ -225,7 +226,8 @@ class Perception(threading.Thread):
                 crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
                 detections.append(Detection(tid, (x1, y1, x2, y2), conf, ground, ppe.detect(crop)))
                 draw_box(shown, box, f"#{tid}", "")
-        return FrameReport(now, detections, shown, zoom_frame=self._look_closer(detections, pose, cam))
+        return FrameReport(now, detections, shown, zoom_frame=self._look_closer(detections, pose, cam),
+                           pose=pose)
 
     def _look_closer(self, detections, pose, cam):
         """The zoomed picture for this moment, matching people filled in.

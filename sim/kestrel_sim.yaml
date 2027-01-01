@@ -1,3 +1,5 @@
+# Kestrel settings. Written by the setup wizard; safe to edit by hand.
+# Positions are (north, east) metres from the take-off point.
 patrol_altitude_m: 10.0
 perimeter:
 - [12.0, 18.0]
@@ -59,3 +61,9 @@ assessment:
   approach_window_s: 5.0
   approach_min_m: 2.0
   night_hours: 19:00-05:00
+behaviour:
+  fences:
+  - name: north fence
+    points:
+    - [40.0, -5.0]
+    - [40.0, 40.0]

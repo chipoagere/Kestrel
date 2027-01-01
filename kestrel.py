@@ -27,6 +27,8 @@ from kestrel_core import config as config_mod
 from kestrel_core import wizard
 from kestrel_core.alerts import Alerts, draw_box
 from kestrel_core.assessment import Assessor
+from kestrel_core.behaviour import records as behaviour_records
+from kestrel_core.behaviour.reader import BehaviourReader
 from kestrel_core.flight import Flight, FlightError
 from kestrel_core.mission import Mission, State
 from kestrel_core.safety import SafetyGate
@@ -130,6 +132,11 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     perception.start()   # starts loading YOLO while the drone arms
     mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy,
                       set_zoom=perception.set_zoom)
+    # Runs beside the scoring above while it's being tested. It only writes to
+    # its own records; it has no way to move the drone.
+    behaviour = BehaviourReader(cfg, behaviour_records.Records(
+        os.path.join(os.path.dirname(alerts.log_path), behaviour_records.DIRNAME),
+        cfg.behaviour["keep_days"]), say=alerts.info)
     window = Window(show_window)
 
     try:
@@ -150,7 +157,9 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
             try:
                 track.record(flight.telemetry())
                 if not crashed:
-                    mission.tick(drain(reports))
+                    seen = drain(reports)
+                    mission.tick(seen)
+                    behaviour.process(seen)
                 else:
                     # The mission code failed; keep the autopilot on RTL
                     # until it lands, without trusting the mission again.

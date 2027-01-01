@@ -30,3 +30,5 @@ kestrel_report_*.csv
 sim/truth/
 # Mixamo files: Adobe does not allow sharing them on their own.
 sim/actors/
+# Behaviour alerts, reviews and where tracked people were.
+/behaviour/

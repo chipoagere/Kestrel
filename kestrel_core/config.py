@@ -117,9 +117,41 @@ def default_ppe() -> dict:
             "vest_classes": ["vest", "safety vest", "hi-vis", "hi-vis vest", "reflective vest"]}
 
 
+def default_behaviour() -> dict:
+    """Limits for the behaviour reader (kestrel_core/behaviour). Without a
+    fence it has nothing to measure from, so it stays off."""
+    return {
+        # Where the real fence is: {name: north fence, points: [[40, -5], [40, 40]]}.
+        # Not the same as `perimeter`, which is the drone's route.
+        "fences": [],
+        # Standing at a gate in working hours is normal:
+        # {name: main gate, position: [40, 10], radius_m: 6}
+        "gates": [],
+        "keep_days": 30,            # then tracking data is deleted; can't be switched off
+        "position": {
+            "good_error_m": 2.0,    # worse than this lowers the confidence
+            "min_person_px": 24,    # smaller than this in the picture: "can't tell"
+        },
+        "near_fence": {
+            "distance_m": 5.0,      # this close counts as near
+            "stretch_m": 20.0,      # "staying" = not moving further than this along it
+            "first_s": 60,          # seconds actually watched there
+            "long_s": 180,
+            "very_long_s": 420,
+            "max_gap_s": 3.0,       # a longer gap between sightings isn't counted as watched
+            "lost_s": 30.0,         # unseen for longer than this: start again
+            "leave_s": 5.0,         # away for longer than this: they left
+        },
+        "points": {"first": 1, "long": 2, "very_long": 3,
+                   "outside_working_hours": 1, "restricted_zone": 1},
+        "levels": {"watch": 2, "check": 3, "alert": 4},
+    }
+
+
 # Nested settings sections and the function giving their defaults.
 SECTIONS = {
     "assessment": default_assessment,
+    "behaviour": default_behaviour,
     "camera": default_camera,
     "detection": default_detection,
     "ppe": default_ppe,
@@ -160,6 +192,7 @@ class Config:
     detection: dict = field(default_factory=default_detection)
     ppe: dict = field(default_factory=default_ppe)
     assessment: dict = field(default_factory=default_assessment)
+    behaviour: dict = field(default_factory=default_behaviour)
 
 
 class ConfigError(ValueError):
@@ -300,6 +333,55 @@ def _check_ppe(d: dict) -> list[str]:
     return p
 
 
+def _is_point(p) -> bool:
+    return isinstance(p, (list, tuple)) and len(p) == 2 and all(_is_num(v) for v in p)
+
+
+def _check_behaviour(b: dict) -> list[str]:
+    p = []
+    for kind in ("fences", "gates"):
+        if not isinstance(b[kind], list) or not all(isinstance(x, dict) for x in b[kind]):
+            return [f"behaviour.{kind} must be a list"]
+        names = [x.get("name") for x in b[kind]]
+        if not all(isinstance(n, str) and n.strip() for n in names) or len(set(names)) < len(names):
+            p.append(f"behaviour.{kind}: each needs its own name")
+    for f in b["fences"]:
+        label, pts = f"behaviour fence '{f.get('name')}'", f.get("points")
+        if set(f) - {"name", "points"}:
+            p.append(f"{label}: only name and points are allowed")
+        if not isinstance(pts, list) or len(pts) < 2 or not all(_is_point(x) for x in pts):
+            p.append(f"{label} needs at least 2 (north, east) points")
+        elif any(list(x) == list(y) for x, y in zip(pts, pts[1:])):
+            p.append(f"{label}: a point is repeated back-to-back")
+    for g in b["gates"]:
+        label = f"behaviour gate '{g.get('name')}'"
+        if set(g) - {"name", "position", "radius_m"}:
+            p.append(f"{label}: only name, position and radius_m are allowed")
+        if not _is_point(g.get("position")):
+            p.append(f"{label} needs a (north, east) position")
+        p += _check_range(f"{label} radius_m", g.get("radius_m"), 1, 50)
+    k = b["keep_days"]
+    if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= 365:
+        p.append("behaviour.keep_days must be a whole number from 1 to 365")
+    for section, name, low, high in (
+            ("position", "good_error_m", 0.5, 20), ("position", "min_person_px", 10, 500),
+            ("near_fence", "distance_m", 1, 50), ("near_fence", "stretch_m", 5, 200),
+            # At least 10 s, so no setting can turn a glimpse into an alert.
+            ("near_fence", "first_s", 10, 3600), ("near_fence", "long_s", 10, 3600),
+            ("near_fence", "very_long_s", 10, 3600), ("near_fence", "max_gap_s", 1, 5),
+            ("near_fence", "lost_s", 5, 300), ("near_fence", "leave_s", 1, 60),
+            *(("points", k, 0, 10) for k in default_behaviour()["points"]),
+            *(("levels", k, 1, 30) for k in default_behaviour()["levels"])):
+        p += _check_range(f"behaviour.{section}.{name}", b[section][name], low, high)
+    if not p:
+        n, v = b["near_fence"], b["levels"]
+        if not n["first_s"] < n["long_s"] < n["very_long_s"]:
+            p.append("behaviour.near_fence: first_s, long_s and very_long_s must go up")
+        if not v["watch"] < v["check"] < v["alert"]:
+            p.append("behaviour.levels: watch, check and alert must go up")
+    return p
+
+
 # ---------- whole-config validation ----------
 
 def validate(cfg: Config) -> list[str]:
@@ -336,7 +418,7 @@ def validate(cfg: Config) -> list[str]:
     if not isinstance(cfg.connection, str) or ":" not in cfg.connection:
         problems.append("connection must look like tcp:127.0.0.1:5762")
 
-    for name, checker in (("assessment", _check_assessment), ("camera", _check_camera),
+    for name, checker in (("assessment", _check_assessment), ("behaviour", _check_behaviour), ("camera", _check_camera),
                           ("detection", _check_detection), ("ppe", _check_ppe)):
         problems += _section_shape(name, getattr(cfg, name)) or checker(getattr(cfg, name))
     return problems
