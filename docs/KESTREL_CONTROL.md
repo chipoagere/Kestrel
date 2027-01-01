@@ -198,7 +198,7 @@ selected incident and where you had scrolled to.
   `kestrel_report_*` and are kept out of git, because they hold site data.
 
 Kestrel writes three kinds of line for reports. All are appended, never
-edited:
+edited. `SEEN` lines older than `behaviour: keep_days` are deleted when Kestrel starts:
 
 | Line | Meaning |
 |---|---|

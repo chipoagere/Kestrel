@@ -98,6 +98,8 @@ SCENARIOS = {
     "run": Scenario("runner", "person running to the north fence", [
         Step("run", "run", [(65, 20), (43, 20)], speed=4.0),
         Step("stand", "stand", [(43, 20)], seconds=15)]),
+    "linger": Scenario("lingerer", "person standing just outside the north fence for 4 min", [
+        Step("stand", "stand", [(42.5, 14)], seconds=240, facing_deg=180)]),
     "pass": Scenario("passer", "person walking past, outside the north fence", [
         Step("walk", "walk", [(45, -5), (45, 40)], speed=1.3)]),
     "dig": Scenario("digger", "person digging in the pit", [

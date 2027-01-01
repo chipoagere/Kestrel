@@ -19,7 +19,7 @@ from kestrel_core.behaviour.reader import BehaviourReader  # noqa: E402
 from kestrel_core.behaviour.tracks import Observation  # noqa: E402
 from kestrel_core.config import Config, Zone, check, default_behaviour  # noqa: E402
 
-NIGHT, NOON = 23 * 60, 12 * 60
+NIGHT, NOON, SHIFT = 23 * 60, 12 * 60, 18 * 60 + 5
 FPS = 5
 
 
@@ -27,6 +27,7 @@ def site() -> Config:
     b = default_behaviour()
     b["fences"] = [{"name": "north fence", "points": [[40, -200], [40, 200]]}]
     b["gates"] = [{"name": "main gate", "position": [40, 100], "radius_m": 8}]
+    b["shift_changes"] = ["05:45-06:15", "17:45-18:15"]
     return check(Config(behaviour=b, zones=[
         Zone("trench", "work_area", [(30, -60), (45, -60), (45, -30), (30, -30)]),
         Zone("fuel store", "restricted", [(30, 50), (40, 50), (40, 70), (30, 70)])]))
@@ -60,7 +61,19 @@ WALKS = {
     "restricted": Walk("stands by the fence inside the fuel store, 4 min at night",
                        lambda t: (38, 60), 4, NIGHT, "ALERT"),
     "gate at night": Walk("stands at the gate for 4 min at night", lambda t: (38, 100), 4, NIGHT, "CHECK"),
+    "runs at fence": Walk("runs 24 m straight at the fence at night",
+                          lambda t: (14 + min(t * 4, 24), 0), 0.25, NIGHT, "ALERT"),
+    "runs along": Walk("runs along the fence at night", lambda t: (20, t * 4), 0.25, NIGHT, "CHECK"),
+    "runs at noon": Walk("runs across open ground at noon", lambda t: (5, t * 4), 0.25, NOON, "WATCH"),
     # Normal: must stay quiet
+    "shift run": Walk("runs for the gate at shift change", lambda t: (10 + min(t * 4, 28), 100), 0.25, SHIFT, None),
+    "brisk walk": Walk("walks briskly at 2 m/s at night", lambda t: (5, t * 2), 2, NIGHT, None),
+    "short dash": Walk("dashes 6 m out of the rain at night, then walks",
+                       lambda t: (5, t * 4 if t < 1.5 else 6 + (t - 1.5)), 0.5, NIGHT, None),
+    "runs in work area": Walk("runs inside the work area at noon",
+                              lambda t: (33, -58 + min(t * 4, 26)), 0.15, NOON, None),
+    "number swap": Walk("stands still, but the tracker jumps between two people 15 m apart",
+                        lambda t: (5, 15 * (int(t / 3) % 2)), 2, NIGHT, None),
     "guard": Walk("guard walks 300 m of fence and back, 8 min at night",
                   lambda t: (38, -150 + back_and_forth(t, 300, 1.3)), 8, NIGHT, None),
     "guard pauses": Walk("guard walks the fence, stopping 20 s every 50 m, at night",

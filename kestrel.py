@@ -25,7 +25,7 @@ import traceback
 from kestrel_core import active_site
 from kestrel_core import config as config_mod
 from kestrel_core import wizard
-from kestrel_core.alerts import Alerts, draw_box
+from kestrel_core.alerts import Alerts, delete_old_sightings, draw_box
 from kestrel_core.assessment import Assessor
 from kestrel_core.behaviour import records as behaviour_records
 from kestrel_core.behaviour.reader import BehaviourReader
@@ -115,6 +115,10 @@ def share_site(cfg, config_path: str, alerts) -> None:
 
 def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     alerts = Alerts()
+    try:
+        delete_old_sightings(alerts.log_path, cfg.behaviour["keep_days"])
+    except OSError as e:
+        alerts.warn(f"could not delete old positions from the log: {e}")
     alerts.session(session_note(config_path, cfg))
     flight = Flight(cfg.connection, SafetyGate(cfg), log=alerts.info)
     try:
@@ -130,13 +134,14 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     reports: queue.Queue = queue.Queue(maxsize=5)
     perception = Perception(cfg, flight.telemetry, reports, log=alerts.info)
     perception.start()   # starts loading YOLO while the drone arms
-    mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy,
-                      set_zoom=perception.set_zoom)
-    # Runs beside the scoring above while it's being tested. It only writes to
-    # its own records; it has no way to move the drone.
+    # Runs beside the old scoring while it's being tested. It writes to its
+    # own records and can ask the mission to keep watching someone; the mission
+    # decides, and every move still goes through the safety gate.
     behaviour = BehaviourReader(cfg, behaviour_records.Records(
         os.path.join(os.path.dirname(alerts.log_path), behaviour_records.DIRNAME),
         cfg.behaviour["keep_days"]), say=alerts.info)
+    mission = Mission(cfg, flight, Assessor(cfg), alerts, perception.healthy,
+                      set_zoom=perception.set_zoom, worth_watching=behaviour.worth_watching)
     window = Window(show_window)
 
     try:

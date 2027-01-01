@@ -1,11 +1,11 @@
 # The behaviour reader
 
 Looks at what a person is doing over time and tells a guard in one sentence.
-It runs beside the old scoring while it's being tested, writes only to
-`behaviour/`, and can't move the drone. A human decides what happens next.
+It runs beside the old scoring while it's being tested. It writes only to
+`behaviour/`. A human decides what happens next.
 
-**Built so far:** staying near the fence. Next: running, digging, climbing,
-person down.
+**Built so far:** staying near the fence, and running. Next: digging,
+climbing, person down. Those need a pose model.
 
 ## Try it
 
@@ -15,9 +15,9 @@ python3 read_behaviour.py alerts        # alerts from real runs
 python3 read_behaviour.py review ID --by "Your name" --verdict real --note "..."
 ```
 
-With `./start_sim.sh` it runs by itself, and its lines start with `BEHAVIOUR`.
+With `./start_sim.sh linger` (one person by the fence, and a runner) it runs by itself, and its lines start with `BEHAVIOUR`.
 
-## The rule
+## Staying near the fence
 
 Someone is *staying near the fence* when they are within `distance_m` of it and
 stay on one `stretch_m` length of it. A guard walking along it doesn't count.
@@ -40,10 +40,29 @@ Every limit is under `behaviour:` in the settings file, with the defaults
 explained in `default_behaviour()` in `kestrel_core/config.py`. Without a
 fence set there, the reader is off.
 
+## Running
+
+Someone is *running* when every 2 seconds of their movement is at least
+`speed_mps` (3 m/s), for at least `lasts_s` (3 s). That's 2 points, +1 if they
+are heading mostly towards a fence, with the same +1s as above. At a
+`shift_changes` time it's normal, except in a restricted zone.
+
+## Hover and watch
+
+A patrolling drone sees people for seconds, too short to judge minutes. So when
+someone has been by the fence for 5 seconds, somewhere that isn't normal, the
+drone stops where it is and turns the camera to them, for up to `watch_max_s`
+(240 s). It never follows. It only moves to back away from someone closer than
+the standoff. Low battery, the geofence and a human taking over still come first.
+
+If the tracker changes someone's number, the camera stays on that spot, but the
+timing starts again: we don't claim it's the same person.
+
 ## Known limits
 
-- A patrolling drone sees a person for seconds at a time, so it will rarely
-  watch anyone for a full minute until it can hover and watch.
+- The drone watches one person at a time.
+- The watch ends before the 7-minute step, so on patrol staying near the fence
+  normally tops out at CHECK outside working hours.
 - It can't know who is a guard. One standing at the fence for 3 minutes is reported.
 - Tested on made-up walks only, not yet on Gazebo or recorded video.
 

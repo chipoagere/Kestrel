@@ -7,6 +7,7 @@ reading the log decides what happens next, not the drone.
 from __future__ import annotations
 
 import os
+import re
 import time
 
 import cv2
@@ -29,6 +30,30 @@ def draw_box(frame, box, label: str, level: str):
     cv2.rectangle(frame, (x1, y1), (x2, y2), colour, 2)
     cv2.putText(frame, label, (x1, max(15, y1 - 6)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, colour, 2)
     return frame
+
+
+def delete_old_sightings(log_path: str, keep_days: int, now: float | None = None) -> int:
+    """Take SEEN lines (where somebody went) older than keep_days out of the
+    log. Alerts, warnings and everything else stay. Returns how many went."""
+    oldest = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(
+        (time.time() if now is None else now) - keep_days * 86400))
+    try:
+        # newline="" and surrogateescape: every other line goes back byte for byte.
+        with open(log_path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+            lines = f.readlines()
+    except FileNotFoundError:
+        return 0
+
+    def expired(line: str) -> bool:
+        return re.match(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d \| SEEN \| ", line) is not None and line[:19] < oldest
+
+    keep = [x for x in lines if not expired(x)]
+    if len(keep) < len(lines):
+        tmp = log_path + ".tmp"
+        with open(tmp, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+            f.writelines(keep)
+        os.replace(tmp, log_path)       # all or nothing: a crash can't lose the log
+    return len(lines) - len(keep)
 
 
 class Alerts:

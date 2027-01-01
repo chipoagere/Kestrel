@@ -9,7 +9,7 @@ import math
 import pytest
 
 from kestrel_core.alerts import Alerts
-from kestrel_core.assessment import PPE, Assessor
+from kestrel_core.assessment import Assessor
 from kestrel_core.config import Config, Zone
 from kestrel_core.flight import Telemetry
 from kestrel_core.mission import Mission, State
@@ -99,7 +99,7 @@ class Rig:
         self.clock.t += dt
         reports = []
         if people is not None:
-            dets = [Detection(tid, (0, 0, 10, 20), 0.9, pos, PPE(False, False))
+            dets = [Detection(tid, (0, 0, 10, 20), 0.9, pos)
                     for tid, pos in people.items()]
             reports.append(FrameReport(self.clock.t, dets, None))
         return self.mission.tick(reports)
@@ -158,14 +158,15 @@ def see(rig, people, frames=6, dt=0.2):
 def test_suspicious_person_full_cycle(rig):
     rig.airborne()
     rig.flight.tel.north, rig.flight.tel.east = 30, 50   # partway along the route
-    see(rig, {7: (75, 75)})                              # in the restricted zone, no PPE
-    assert rig.mission.state == State.INVESTIGATE
-    # +4 restricted, +2 no PPE, -1 working hours = 5 = MEDIUM
+    see(rig, {7: (75, 75)})                              # in the restricted zone
+    assert rig.mission.state == State.OBSERVE
+    assert "PATROL -> INVESTIGATE" in rig.text()
+    # +4 restricted, -1 working hours = 3 = MEDIUM
     assert "ALERT MEDIUM" in rig.text() and "restricted zone 'store'" in rig.text()
 
     goto = rig.flight.gotos()[-1]
     assert goto[4] is True                               # investigating flag
-    assert math.dist(goto[1:3], (75, 75)) >= rig.cfg.standoff_m
+    assert goto[1:3] == (30, 50)                         # hovers where it was
     assert goto[3] >= rig.cfg.min_investigate_alt_m
 
     rig.flight.arrive()
@@ -177,11 +178,8 @@ def test_suspicious_person_full_cycle(rig):
     t_end = rig.clock.t + rig.cfg.observe_seconds
     while rig.clock.t < t_end + 0.5:
         rig.tick(0.5, {7: (75, 75)})
-    assert rig.mission.state == State.RESUME
-    assert rig.flight.gotos()[-1][1:4] == (30, 50, rig.cfg.patrol_altitude_m)
-
-    rig.flight.arrive()
-    rig.tick()
+    # It never left its route, so it's straight back to patrolling.
+    assert "OBSERVE -> RESUME" in rig.text()
     assert rig.mission.state == State.PATROL
     assert rig.flight.gotos()[-1][1:3] == (100, 0)       # same corner as before
 
@@ -203,7 +201,7 @@ def test_worker_in_work_zone_is_not_investigated(rig):
     rig.airborne()
     for _ in range(6):
         rig.clock.t += 0.2
-        det = Detection(3, (0, 0, 10, 20), 0.9, (20, 20), PPE(True, True))
+        det = Detection(3, (0, 0, 10, 20), 0.9, (20, 20))
         rig.mission.tick([FrameReport(rig.clock.t, [det], None)])
     assert rig.mission.state == State.PATROL
     assert "person #3 seen: LOW" in rig.text()
@@ -213,7 +211,7 @@ def test_worker_in_work_zone_is_not_investigated(rig):
 def test_gives_up_when_person_lost(rig):
     rig.airborne()
     see(rig, {7: (75, 75)})
-    assert rig.mission.state == State.INVESTIGATE
+    assert rig.mission.state == State.OBSERVE
     for _ in range(int(rig.cfg.lost_timeout_s / 0.5) + 2):
         rig.tick(0.5)                                    # nobody in view
     assert rig.mission.state in (State.RESUME, State.PATROL)
@@ -312,11 +310,11 @@ def test_operator_mode_change_hands_over(rig):
 
 
 def test_no_safe_watch_point_resumes(tmp_path):
-    # Person just outside a tiny site: every watch point is out of the fence.
-    r = Rig(tmp_path, perimeter=[(0, 0), (12, 0), (12, 12), (0, 12)], geofence_margin_m=2, zones=[])
-    r.cfg.assessment["weights"]["no_ppe"] = 5                 # make them MEDIUM
+    # Too close to someone in a corner of the site: backing off would leave the geofence.
+    r = Rig(tmp_path, perimeter=[(0, 0), (60, 0), (60, 60), (0, 60)], geofence_margin_m=2, zones=[])
+    r.cfg.assessment["weights"]["during_working_hours"] = 5                 # make them MEDIUM
     r.airborne()
-    see(r, {7: (40, 40)})
+    see(r, {7: (8, 8)})
     assert r.mission.state in (State.RESUME, State.PATROL, State.SCAN)   # back on its route
     assert "no safe place to watch" in r.text()
 
@@ -354,7 +352,7 @@ def test_gimbal_reset_after_scan(rig):
 def test_gimbal_reset_after_investigate(rig):
     rig.airborne()
     see(rig, {7: (75, 75)})
-    assert rig.mission.state == State.INVESTIGATE
+    assert rig.mission.state == State.OBSERVE
     assert last_gimbal(rig) != rig.cfg.gimbal_pitch_deg  # aimed at the person
     for _ in range(int(rig.cfg.lost_timeout_s / 0.5) + 2):
         rig.tick(0.5)
@@ -371,7 +369,7 @@ def test_people_are_rated_from_their_first_frame_but_not_acted_on(rig):
     assert "ALERT" not in rig.text()                     # ...but no alert yet
     assert rig.mission.state == State.PATROL             # ...and no flying towards it
     see(rig, {7: (75, 75)}, frames=rig.cfg.detection["confirm_frames"])
-    assert "ALERT MEDIUM" in rig.text() and rig.mission.state == State.INVESTIGATE
+    assert "ALERT MEDIUM" in rig.text() and rig.mission.state == State.OBSERVE
 
 
 def test_alert_photo_is_the_frame_the_person_was_in(rig, tmp_path):
@@ -386,23 +384,23 @@ def test_alert_photo_is_the_frame_the_person_was_in(rig, tmp_path):
 
     def frame(people, img):
         rig.clock.t += 0.2
-        dets = [Detection(t, (2, 2, 10, 20), 0.9, pos, PPE(False, False)) for t, pos in people.items()]
+        dets = [Detection(t, (2, 2, 10, 20), 0.9, pos) for t, pos in people.items()]
         rig.mission.tick([FrameReport(rig.clock.t, dets, img)])
 
     for _ in range(4):                    # open ground at noon: LOW, no alert
         frame({7: (50, 5)}, frame_with_7)
     assert sent == []
-    rig.mission.minute_of_day = lambda: 23 * 60          # night falls: now HIGH
+    rig.mission.minute_of_day = lambda: 23 * 60          # night falls: now MEDIUM
     frame({8: (5, 50)}, frame_without_7)                  # this frame shows only #8
     tid, img = next(x for x in sent if x[0] == 7)
     assert img is frame_with_7                            # #7's photo shows #7
-    assert any(p.name.endswith("_person7_HIGH.jpg") for p in (tmp_path / "snaps").iterdir())
+    assert any(p.name.endswith("_person7_MEDIUM.jpg") for p in (tmp_path / "snaps").iterdir())
 
 
 def test_evidence_forgotten_with_the_track(rig):
     import numpy as np
     rig.airborne()
-    rig.mission.tick([FrameReport(rig.clock.t, [Detection(9, (0, 0, 5, 5), 0.9, (50, 5), PPE())],
+    rig.mission.tick([FrameReport(rig.clock.t, [Detection(9, (0, 0, 5, 5), 0.9, (50, 5))],
                                   np.zeros((4, 4, 3), dtype=np.uint8))])
     assert 9 in rig.mission.evidence
     rig.clock.t += 120
@@ -416,7 +414,7 @@ def test_alert_lines_carry_the_frame_number(rig, tmp_path):
     rig.airborne()
     for i in range(6):
         rig.clock.t += 0.2
-        det = Detection(7, (0, 0, 10, 20), 0.9, (75, 75), PPE(False, False))
+        det = Detection(7, (0, 0, 10, 20), 0.9, (75, 75))
         rig.mission.tick([FrameReport(rig.clock.t, [det], None, seq=100 + i)])
     log = (tmp_path / "intrusions.log").read_text()
     assert "ALERT MEDIUM | person #7" in log
@@ -442,3 +440,75 @@ def test_low_people_get_no_position_lines(rig, tmp_path):
         rig.tick(0.5, {4: (50, 5)})                   # open ground at noon: LOW
     log = tmp_path / "intrusions.log"
     assert not log.exists() or "SEEN" not in log.read_text()
+
+
+# ---------- hover and watch ----------
+
+def watching(rig, person=(75, 75), wanted=()):
+    rig.mission.worth_watching = lambda: set(wanted)
+    rig.airborne()
+    rig.flight.tel.north, rig.flight.tel.east = 50, 60
+    rig.flight.tel.t_boot = 0.0
+    see(rig, {7: person})
+    assert rig.mission.state == State.OBSERVE
+
+
+def test_does_not_follow_someone_who_walks_away(rig):
+    watching(rig)
+    for i in range(20):
+        rig.tick(0.5, {7: (75 + i, 75 + i)})
+    assert {g[1:3] for g in rig.flight.gotos() if g[4]} == {(50, 60)}
+
+
+def test_backs_away_if_closer_than_the_standoff_and_never_moves_nearer(rig):
+    rig.airborne()
+    rig.flight.tel.north, rig.flight.tel.east = 50, 66
+    see(rig, {7: (60, 66)})                              # 10 m away: too close
+    moved_to = [g for g in rig.flight.gotos() if g[4]][-1][1:3]
+    assert moved_to == pytest.approx((43, 66))           # straight back to 17 m
+
+
+def hover_for(rig, seconds, sim_speed=1.0, person=7):
+    for _ in range(int(seconds / 0.5)):
+        rig.flight.tel.t_boot += 0.5 * sim_speed
+        rig.tick(0.5, {person: (75, 75)})
+        if rig.mission.state != State.OBSERVE:
+            return False
+    return True
+
+
+def test_stays_longer_for_the_behaviour_reader_but_not_forever(rig):
+    watching(rig, wanted={7})
+    assert hover_for(rig, 200)                           # well past observe_seconds
+    assert not hover_for(rig, 60)                        # past watch_max_s (240)
+
+
+def test_watch_limit_runs_on_the_drones_clock(rig):
+    watching(rig, wanted={7})
+    assert hover_for(rig, 1000, sim_speed=0.2)           # 200 simulator seconds
+
+
+def test_battery_still_ends_a_long_watch(rig):
+    watching(rig, wanted={7})
+    assert hover_for(rig, 60)
+    rig.flight.tel.battery_pct = 25
+    assert rig.tick(0.5, {7: (75, 75)}) == State.RETURN_HOME
+
+
+def test_reader_can_ask_for_a_look_at_someone_the_old_score_calls_low(rig):
+    watching(rig, person=(60, 30), wanted={7})           # open ground at noon
+    assert "investigating person #7: LOW" in rig.text()
+
+
+def test_camera_stays_on_the_spot_when_the_tracker_changes_number(rig):
+    watching(rig, wanted={7, 8})
+    for _ in range(8):
+        rig.tick(0.5, {8: (76, 75)})
+    assert rig.mission.target_id == 8 and rig.mission.state == State.OBSERVE
+
+
+def test_camera_does_not_pick_between_two_people(rig):
+    watching(rig, wanted={7, 8, 9})
+    for _ in range(8):
+        rig.tick(0.5, {8: (76, 75), 9: (74, 75)})
+    assert rig.mission.target_id == 7

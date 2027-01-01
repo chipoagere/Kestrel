@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 
 from kestrel_core import config as c
-from kestrel_core.assessment import PPE
 from kestrel_core.flight import Telemetry
 from kestrel_core.mission import State
 from kestrel_core.perception import Detection, FrameReport, Perception, ZoomReader, match_zoom
@@ -32,7 +31,7 @@ def pixel_of(point, cam, drone, alt, heading, pitch, up=0.0):
 
 
 def det(tid, box):
-    return Detection(tid, box, 0.9, (50, 5), PPE())
+    return Detection(tid, box, 0.9, (50, 5))
 
 
 # ---------- settings match the simulator ----------

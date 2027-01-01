@@ -1,7 +1,7 @@
 """Scoring tests with fake sightings: no camera, no YOLO, no simulator."""
 import pytest
 
-from kestrel_core.assessment import PPE, Assessor, Sighting, TrackHistory
+from kestrel_core.assessment import Assessor, Sighting, TrackHistory
 from kestrel_core.config import Config, Zone
 
 PERIMETER = [(0, 0), (100, 0), (100, 100), (0, 100)]
@@ -17,11 +17,11 @@ def cfg(**kw):
     return Config(perimeter=PERIMETER, zones=[WORK, RESTRICTED, BUFFER], **kw)
 
 
-def track(points, ppe=PPE(), dt=1.0):
+def track(points, dt=1.0):
     """A track that visited `points` one per `dt` seconds."""
     h = TrackHistory(1)
     for i, p in enumerate(points):
-        h.add(Sighting(t=i * dt, ground=p, ppe=ppe))
+        h.add(Sighting(t=i * dt, ground=p))
     return h
 
 
@@ -29,33 +29,19 @@ def weight_of(a, word):
     return [r for r in a.reasons if word in r]
 
 
-def test_worker_in_work_zone_in_hours_with_ppe_is_low():
-    a = Assessor(cfg()).assess(track([(20, 20)] * 5, PPE(True, True)), NOON)
+def test_worker_in_work_zone_in_hours_is_low():
+    a = Assessor(cfg()).assess(track([(20, 20)] * 5), NOON)
     assert a.level == "LOW"
-    assert weight_of(a, "wearing hard hat and hi-vis vest")
     assert weight_of(a, "inside work area 'pit'")
 
 
-def test_restricted_zone_at_night_without_ppe_is_high():
-    a = Assessor(cfg()).assess(track([(70, 70)] * 5, PPE(False, False)), MIDNIGHT)
+def test_restricted_zone_at_night_is_high():
+    a = Assessor(cfg()).assess(track([(70, 70)] * 5), MIDNIGHT)
     assert a.level == "HIGH"
-    for word in ("restricted zone 'explosives store'", "no hard hat", "outside working hours", "night"):
+    for word in ("restricted zone 'explosives store'", "outside working hours", "night"):
         assert weight_of(a, word), word
-    # 4 restricted + 2 no PPE + 2 outside hours + 2 night
-    assert a.score == 10
-
-
-def test_ppe_unknown_is_neutral_and_says_why():
-    a = Assessor(cfg()).assess(track([(50, 50)] * 3), NOON)
-    assert weight_of(a, "+0 PPE unknown (no PPE model loaded)")
-
-
-def test_ppe_vote_smooths_flicker():
-    h = TrackHistory(1)
-    for i, hat in enumerate([True, True, False, True, True]):
-        h.add(Sighting(i, (5, 5), PPE(hard_hat=hat)))
-    assert h.ppe().hard_hat is True
-    assert h.ppe().vest is None
+    # 4 restricted + 2 outside hours + 2 night
+    assert a.score == 8
 
 
 def test_loitering_detected_after_configured_time():

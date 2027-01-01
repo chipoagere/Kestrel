@@ -38,11 +38,12 @@ class State(Enum):
 
 WAYPOINT_TOLERANCE_M = 1.5     # "close enough" to count a corner as reached
 ARRIVE_TOLERANCE_M = 2.0
+STANDOFF_BUFFER_M = 2.0        # back off this much further than the standoff
 RESEND_S = 3.0                 # re-send targets in case a packet was lost
 TAKEOFF_TIMEOUT_S = 60
 INVESTIGATE_TIMEOUT_S = 90     # don't chase someone across the site forever
 RESUME_TIMEOUT_S = 120
-REPLAN_MOVE_M = 3.0            # person moved this far: pick a new watch point
+SAME_SPOT_M = 3.0              # a new number this close to a lost one is worth the camera
 POINT_EVERY_S = 0.5            # how often to re-aim the gimbal
 TRACK_FORGET_S = 60
 SEEN_EVERY_S = 5.0             # position line for alerted people still in view
@@ -68,7 +69,8 @@ def _local_minute() -> int:
 
 class Mission:
     def __init__(self, cfg: Config, flight, assessor: Assessor, alerts, perception_ok,
-                 clock=time.monotonic, minute_of_day=_local_minute, set_zoom=lambda on: None):
+                 clock=time.monotonic, minute_of_day=_local_minute, set_zoom=lambda on: None,
+                 worth_watching=set):
         self.cfg = cfg
         self.flight = flight
         self.assessor = assessor
@@ -76,6 +78,8 @@ class Mission:
         self.perception_ok = perception_ok      # (now) -> bool
         self.clock = clock
         self.minute_of_day = minute_of_day
+        # () -> tracker numbers the behaviour reader needs a longer look at.
+        self.worth_watching = worth_watching
         self.set_zoom = set_zoom                # turn the zoomed view on or off
         self._clip_size = None                  # (width, height) of the clip being recorded
         self._close_up_saved = False
@@ -193,7 +197,7 @@ class Mission:
         self.last_report = report
         for d in report.detections:
             h = self.tracks.setdefault(d.track_id, TrackHistory(d.track_id))
-            h.add(Sighting(report.t, d.ground, d.ppe))
+            h.add(Sighting(report.t, d.ground))
             self.boxes[d.track_id] = d.box
             self.evidence_seq[d.track_id] = getattr(report, "seq", None)
             if report.frame is not None:
@@ -340,13 +344,14 @@ class Mission:
         if not self.perception_ok(now):
             return False
         best = None
+        wanted = self.worth_watching()
         for tid, a in self.assessments.items():
             h = self.tracks.get(tid)
-            if (h is None or not self._confirmed(h) or RANK[a.level] < RANK[self.cfg.investigate_at]
+            if (h is None or not self._confirmed(h) or (RANK[a.level] < RANK[self.cfg.investigate_at] and tid not in wanted)
                     or now - h.last_seen > 1.0 or h.position is None
                     or self._recently_investigated(tid, h.position, now)):
                 continue
-            if best is None or a.score > self.assessments[best].score:
+            if best is None or (tid in wanted, a.score) > (best in wanted, self.assessments[best].score):
                 best = tid
         if best is None:
             return False
@@ -385,6 +390,7 @@ class Mission:
 
     def _on_observe(self) -> None:
         self._observe_until = self.clock() + self.cfg.observe_seconds
+        self._watch_start = self._drone_time()
         h = self.tracks[self.target_id]
         frame = self.evidence.get(self.target_id)
         self._clip_size = None
@@ -430,12 +436,37 @@ class Mission:
                      if d.track_id == self.target_id and d.zoom_box is not None), None)
 
     def _tick_observe(self, tel, now) -> None:
+        self._look_at_same_spot(now)
         if self._lost_or_blind(now):
             return
         self._follow(tel, now)
-        if self.state == State.OBSERVE and now >= self._observe_until:
+        # Somebody still doing something that takes minutes to judge: stay,
+        # up to a limit, so one person can't hold the drone all night.
+        longer = (self.target_id in self.worth_watching()
+                  and self._drone_time() - self._watch_start < self.cfg.behaviour["watch_max_s"])
+        if self.state == State.OBSERVE and now >= self._observe_until and not longer:
             self.alerts.info(f"finished observing person #{self.target_id}")
             self._enter(State.RESUME)
+
+    def _drone_time(self) -> float:
+        # Simulator time in the simulator, which can run slower than ours.
+        t = self.flight.telemetry().t_boot
+        return self.clock() if t is None else t
+
+    def _look_at_same_spot(self, now) -> None:
+        """If the tracker lost the person but sees exactly one somebody at the
+        same spot, keep the camera there. This only aims the camera: it doesn't
+        claim they're the same person, and the new number is timed from zero."""
+        old = self.tracks.get(self.target_id)
+        if old is None or old.position is None or now - old.last_seen < 1.0:
+            return
+        there = [tid for tid, h in self.tracks.items()
+                 if tid != self.target_id and self._confirmed(h) and now - h.last_seen < 1.0
+                 and h.position and math.dist(h.position, old.position) <= SAME_SPOT_M
+                 and tid in self.assessments]
+        if len(there) == 1:
+            self.alerts.info(f"person #{self.target_id} lost; watching #{there[0]} at the same spot")
+            self.target_id = there[0]
 
     def _lost_or_blind(self, now) -> bool:
         if not self.perception_ok(now):
@@ -451,20 +482,26 @@ class Mission:
         return False
 
     def _follow(self, tel, now) -> None:
-        """Keep a safe watch point and keep the camera on the person."""
+        """Hover where we are and turn the camera to the person.
+
+        Kestrel doesn't chase: if they walk off, it stays put and looks. It
+        only moves to back away from someone closer than the standoff."""
         person = self.tracks[self.target_id].position
         if person is None:
             return
         drone = (tel.north, tel.east)
         horiz = math.dist(drone, person)
         people = self._people(now)
-        need_plan = (self.plan is None or math.dist(person, self.plan[1]) > REPLAN_MOVE_M
-                     or horiz < self.cfg.standoff_m)
-        if need_plan:
+        if self.plan is None or horiz < self.cfg.standoff_m:
             def allowed(p):
                 return not self.flight.gate.check_target(
                     p[0], p[1], self.inv_alt, investigating=True, people=people)
-            point = plan_standoff(drone, person, self.cfg.standoff_m, allowed)
+            point = None
+            if horiz >= self.cfg.standoff_m:
+                point = drone if allowed(drone) else None
+            # Only ever used to move away from them, never closer.
+            if point is None and horiz < self.cfg.standoff_m + STANDOFF_BUFFER_M:
+                point = plan_standoff(drone, person, self.cfg.standoff_m, allowed, STANDOFF_BUFFER_M)
             if point is None:
                 self.alerts.info(f"no safe place to watch person #{self.target_id} from; resuming patrol")
                 self._enter(State.RESUME)

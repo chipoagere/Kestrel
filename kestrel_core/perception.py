@@ -16,14 +16,12 @@ from __future__ import annotations
 import queue
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 import cv2
 
 from .alerts import draw_box
-from .assessment import PPE
 from .config import resolve_path
-from .ppe import make_ppe_detector
 from .targeting import CameraModel, pixel_to_ground, to_other_lens
 
 PERSON_CLASS = 0  # COCO class 0 = person
@@ -45,7 +43,6 @@ class Detection:
     box: tuple[float, float, float, float]   # x1, y1, x2, y2 pixels
     confidence: float
     ground: tuple[float, float] | None       # estimated (north, east)
-    ppe: PPE = field(default_factory=PPE)
     # The same person in the zoomed view, when it's on and they're in it.
     zoom_box: tuple[float, float, float, float] | None = None
     zoom_ground: tuple[float, float] | None = None
@@ -156,18 +153,17 @@ class Perception(threading.Thread):
         if self.cfg.camera["zoom_udp_port"]:
             self._zoom_reader = ZoomReader(self.cfg.camera["zoom_udp_port"], self._stop, self.log)
             self._zoom_reader.start()
-        model = ppe = None
+        model = None
         while not self._stop.is_set():
             try:
                 if model is None:
                     from ultralytics import YOLO   # slow import; keep it off the startup path
                     model = YOLO(resolve_path(self.cfg.detection["model"]))
-                    ppe = make_ppe_detector(self.cfg.ppe, self.log)
                     if self._zoom_reader is not None and self._zoom_model is None:
                         # Its own copy: sharing one would mix zoomed boxes into the
                         # wide tracker. Loaded now so investigating starts without a pause.
                         self._zoom_model = YOLO(resolve_path(self.cfg.detection["model"]))
-                self._stream(model, ppe)
+                self._stream(model)
             except Exception as e:
                 self.log(f"Perception error: {e!r}; retrying in 3 s")
                 # Reload from scratch: tracker state after a crash can't be
@@ -175,7 +171,7 @@ class Perception(threading.Thread):
                 model = None
             self._stop.wait(3)
 
-    def _stream(self, model, ppe) -> None:
+    def _stream(self, model) -> None:
         cap = cv2.VideoCapture(gst_pipeline(self.cfg.camera["udp_port"]), cv2.CAP_GSTREAMER)
         if not cap.isOpened():
             raise RuntimeError("couldn't open the camera stream (is Gazebo streaming on UDP "
@@ -196,7 +192,7 @@ class Perception(threading.Thread):
                 pose = self.pose_source()   # drone pose as close to frame time as we can get
                 if cam is None:
                     cam = CameraModel(frame.shape[1], frame.shape[0], self.cfg.camera["hfov_deg"])
-                report = self._process(model, ppe, frame, pose, cam, now)
+                report = self._process(model, frame, pose, cam, now)
                 seq += 1
                 report.seq = self._seq_base + seq
                 self.last_frame_time = now
@@ -207,7 +203,7 @@ class Perception(threading.Thread):
             self._seq_base += seq
             cap.release()
 
-    def _process(self, model, ppe, frame, pose, cam, now) -> FrameReport:
+    def _process(self, model, frame, pose, cam, now) -> FrameReport:
         r = model.track(frame, persist=True, classes=[PERSON_CLASS],
                         conf=self.cfg.detection["confidence"],
                         tracker=resolve_path(self.cfg.detection["tracker"]), verbose=False)[0]
@@ -223,8 +219,7 @@ class Perception(threading.Thread):
                 ground = None if pose.gimbal_pitch_deg is None else pixel_to_ground(
                     (x1 + x2) / 2, y2, cam, (pose.north, pose.east),
                     pose.alt, pose.heading_deg, pose.gimbal_pitch_deg)
-                crop = frame[max(0, int(y1)):int(y2), max(0, int(x1)):int(x2)]
-                detections.append(Detection(tid, (x1, y1, x2, y2), conf, ground, ppe.detect(crop)))
+                detections.append(Detection(tid, (x1, y1, x2, y2), conf, ground))
                 draw_box(shown, box, f"#{tid}", "")
         return FrameReport(now, detections, shown, zoom_frame=self._look_closer(detections, pose, cam),
                            pose=pose)

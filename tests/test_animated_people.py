@@ -60,6 +60,13 @@ def test_runner_runs_fast_enough_for_the_running_rule_and_ends_at_the_fence():
     assert (ss[-1].north, ss[-1].east) == pytest.approx((43, 20))
 
 
+def test_lingerer_stays_within_reach_of_the_fence_rule():
+    fence = CFG.behaviour["fences"][0]["points"]
+    near = CFG.behaviour["near_fence"]
+    assert all(geometry.distance_to_segment(p, *map(tuple, fence)) < near["distance_m"] for p in points("linger"))
+    assert an.lay_out(an.SCENARIOS["linger"]).seconds > near["long_s"]
+
+
 def test_passer_never_enters_a_zone():
     assert not any(geometry.point_in_polygon(p, z.points) for p in points("pass") for z in ZONES.values())
 

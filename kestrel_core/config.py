@@ -65,8 +65,6 @@ def default_assessment() -> dict:
     Positive weights raise suspicion, negative weights lower it."""
     return {
         "weights": {
-            "no_ppe": 2,
-            "has_ppe": -2,
             "in_work_zone": -2,
             # 4 on its own reaches MEDIUM even during working hours (-1):
             # being in a restricted zone at all is worth a closer look.
@@ -109,14 +107,6 @@ def default_detection() -> dict:
             "tracker": "kestrel_bytetrack.yaml"}
 
 
-def default_ppe() -> dict:
-    # Empty model = no PPE model yet: PPE is reported as "unknown" and neither
-    # adds nor removes suspicion. Class names cover common public PPE datasets.
-    return {"model": "", "confidence": 0.5,
-            "hard_hat_classes": ["hardhat", "helmet", "hard hat", "hard-hat"],
-            "vest_classes": ["vest", "safety vest", "hi-vis", "hi-vis vest", "reflective vest"]}
-
-
 def default_behaviour() -> dict:
     """Limits for the behaviour reader (kestrel_core/behaviour). Without a
     fence it has nothing to measure from, so it stays off."""
@@ -127,6 +117,10 @@ def default_behaviour() -> dict:
         # Standing at a gate in working hours is normal:
         # {name: main gate, position: [40, 10], radius_m: 6}
         "gates": [],
+        # Running at these times is normal: ["05:45-06:15", "17:45-18:15"]
+        "shift_changes": [],
+        # Longest time to hover watching one person, on the drone's clock.
+        "watch_max_s": 240,
         "keep_days": 30,            # then tracking data is deleted; can't be switched off
         "position": {
             "good_error_m": 2.0,    # worse than this lowers the confidence
@@ -142,7 +136,14 @@ def default_behaviour() -> dict:
             "lost_s": 30.0,         # unseen for longer than this: start again
             "leave_s": 5.0,         # away for longer than this: they left
         },
+        "running": {
+            "speed_mps": 3.0,       # a brisk walk is about 2
+            "lasts_s": 3.0,         # this fast for at least this long
+            "max_error_m": 4.0,     # vaguer than this: speed can't be told
+            "fence_within_m": 30.0,  # "towards the fence" only counts this close
+        },
         "points": {"first": 1, "long": 2, "very_long": 3,
+                   "running": 2, "towards_fence": 1,
                    "outside_working_hours": 1, "restricted_zone": 1},
         "levels": {"watch": 2, "check": 3, "alert": 4},
     }
@@ -154,7 +155,6 @@ SECTIONS = {
     "behaviour": default_behaviour,
     "camera": default_camera,
     "detection": default_detection,
-    "ppe": default_ppe,
 }
 
 
@@ -190,7 +190,6 @@ class Config:
     connection: str = "tcp:127.0.0.1:5762"
     camera: dict = field(default_factory=default_camera)
     detection: dict = field(default_factory=default_detection)
-    ppe: dict = field(default_factory=default_ppe)
     assessment: dict = field(default_factory=default_assessment)
     behaviour: dict = field(default_factory=default_behaviour)
 
@@ -321,18 +320,6 @@ def _check_detection(d: dict) -> list[str]:
     return p
 
 
-def _check_ppe(d: dict) -> list[str]:
-    p = []
-    if not isinstance(d["model"], str):
-        p.append("ppe.model must be a file name, or empty for no PPE model")
-    p += _check_range("ppe.confidence", d["confidence"], 0.05, 0.95)
-    for k in ("hard_hat_classes", "vest_classes"):
-        v = d[k]
-        if not isinstance(v, list) or not v or not all(isinstance(s, str) for s in v):
-            p.append(f"ppe.{k} must be a list of class names")
-    return p
-
-
 def _is_point(p) -> bool:
     return isinstance(p, (list, tuple)) and len(p) == 2 and all(_is_num(v) for v in p)
 
@@ -360,6 +347,11 @@ def _check_behaviour(b: dict) -> list[str]:
         if not _is_point(g.get("position")):
             p.append(f"{label} needs a (north, east) position")
         p += _check_range(f"{label} radius_m", g.get("radius_m"), 1, 50)
+    if not isinstance(b["shift_changes"], list):
+        return p + ["behaviour.shift_changes must be a list of HH:MM-HH:MM times"]
+    for hours in b["shift_changes"]:
+        p += check_hours("behaviour.shift_changes", hours)
+    p += _check_range("behaviour.watch_max_s", b["watch_max_s"], 20, 900)
     k = b["keep_days"]
     if not isinstance(k, int) or isinstance(k, bool) or not 1 <= k <= 365:
         p.append("behaviour.keep_days must be a whole number from 1 to 365")
@@ -370,6 +362,8 @@ def _check_behaviour(b: dict) -> list[str]:
             ("near_fence", "first_s", 10, 3600), ("near_fence", "long_s", 10, 3600),
             ("near_fence", "very_long_s", 10, 3600), ("near_fence", "max_gap_s", 1, 5),
             ("near_fence", "lost_s", 5, 300), ("near_fence", "leave_s", 1, 60),
+            ("running", "speed_mps", 2, 10), ("running", "lasts_s", 2, 60),
+            ("running", "max_error_m", 0.5, 20), ("running", "fence_within_m", 1, 200),
             *(("points", k, 0, 10) for k in default_behaviour()["points"]),
             *(("levels", k, 1, 30) for k in default_behaviour()["levels"])):
         p += _check_range(f"behaviour.{section}.{name}", b[section][name], low, high)
@@ -419,7 +413,7 @@ def validate(cfg: Config) -> list[str]:
         problems.append("connection must look like tcp:127.0.0.1:5762")
 
     for name, checker in (("assessment", _check_assessment), ("behaviour", _check_behaviour), ("camera", _check_camera),
-                          ("detection", _check_detection), ("ppe", _check_ppe)):
+                          ("detection", _check_detection)):
         problems += _section_shape(name, getattr(cfg, name)) or checker(getattr(cfg, name))
     return problems
 
@@ -487,7 +481,7 @@ def from_dict(data: dict) -> Config:
     if not isinstance(data, dict):
         raise ConfigError(["config file must contain a mapping of settings"])
     known = {f.name for f in fields(Config)}
-    unknown = sorted(set(data) - known)
+    unknown = sorted(set(data) - known - {"ppe"})
     if unknown:
         raise ConfigError([f"unknown setting '{k}'" for k in unknown])
 
@@ -498,6 +492,13 @@ def from_dict(data: dict) -> Config:
     if isinstance(cam, dict) and "patrol_pitch_deg" in cam:
         old = cam.pop("patrol_pitch_deg")
         d.setdefault("gimbal_pitch_deg", old)
+    # Clothing used to count towards the score. It no longer does, so drop
+    # those settings from older files instead of refusing to load them.
+    d.pop("ppe", None)
+    weights = d["assessment"].get("weights") if isinstance(d.get("assessment"), dict) else None
+    if isinstance(weights, dict):
+        weights.pop("no_ppe", None)
+        weights.pop("has_ppe", None)
     cfg = Config()
     problems = []
     for name in RANGES:

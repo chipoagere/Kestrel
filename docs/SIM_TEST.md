@@ -27,6 +27,7 @@ positions are in `sim/people.py`.
 
 ```bash
 ./start_sim.sh           # animated people
+./start_sim.sh linger    # one person staying by the fence, and a runner
 ./start_sim.sh still     # the old still figures (fallback)
 ```
 
@@ -51,6 +52,7 @@ python3 sim/people.py play all --repeat 3
 | `worker` | walks round inside the pit |
 | `pace` | paces beside the fuel store for 90 s |
 | `run` | runs at 4 m/s to 3 m outside the north fence, then stands there |
+| `linger` | stands 2.5 m outside the north fence for 4 minutes |
 | `pass` | walks past, 5 m outside the north fence |
 | `dig`, `crouch`, `climb`, `carry` | need your own Mixamo files, see below |
 
@@ -146,8 +148,7 @@ python3 sim/people.py walk --speed 4  # or: running
 ## 2. What you should see
 
 Scores use the default weights in the config file. "Day" means inside
-working hours (06:00-18:00); "night" means 19:00-05:00. PPE is "unknown"
-(+0) until you add a PPE model.
+working hours (06:00-18:00); "night" means 19:00-05:00.
 
 | Person | Day score | Day result | Night score | Night result |
 |---|---|---|---|---|
@@ -163,12 +164,12 @@ this sequence:
 
 1. `ALERT MEDIUM | person #N | approx … m N, … m E of home (lat …, lon …) | +4 inside restricted zone 'fuel store'; … | snapshot snapshots/… | For human review …`
 2. `STATE PATROL -> INVESTIGATE` then `investigating person #N: MEDIUM (score 3): …`
-3. The drone climbs or descends to at least 10 m (the larger of the patrol
-   altitude and the minimum investigate altitude), stops about **17 m** short
-   of the person (15 m standoff + 2 m buffer), and turns to face them. The
-   gimbal tilts down at them.
+3. The drone stops where it is and turns to face them, with the gimbal
+   tilted down at them. It doesn't fly closer or follow. If they're nearer than
+   15 m it backs straight off to **17 m** (15 m standoff + 2 m buffer).
 4. `STATE INVESTIGATE -> OBSERVE`: a second alert with a snapshot, and a
-   video clip records to `snapshots/…_personN.mp4` for 20 s.
+   video clip records to `snapshots/…_personN.mp4` for 20 s, or up to 4 simulator
+   minutes for someone staying by the fence (`behaviour: watch_max_s`).
 5. `STATE OBSERVE -> RESUME`, `evidence clip saved: …`, then it flies back to
    where it left the route and carries on (`RESUME -> PATROL`).
 6. It won't investigate the same spot again for 5 minutes (`reinvestigate_after_s`).

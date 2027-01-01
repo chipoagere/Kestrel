@@ -27,7 +27,9 @@ class BehaviourReader:
         self.s = cfg.behaviour
         self.minute_of_day = minute_of_day
         self.people: dict[int, PersonTrack] = {}
-        self.told: dict[int, str] = {}          # highest level reported for each person's stay
+        # (person, behaviour) -> [highest level reported, when it was last seen going on]
+        self.told: dict[tuple[int, str], list] = {}
+        self._watch: set[int] = set()           # people worth hovering for
         self.broken = False
         self._t = None
         self._pose = None                       # (time, heading) to work out how fast we're turning
@@ -42,13 +44,14 @@ class BehaviourReader:
 
     def process(self, reports) -> None:
         """Called from the flight loop, so it must never raise."""
-        if self.broken or not self.s["fences"]:
+        if self.broken:
             return
         try:
             for r in reports:
                 self.observe(*self.from_report(r))
         except Exception as e:
             self.broken = True
+            self._watch.clear()
             self.say(f"behaviour reader stopped: {e!r}; the flight is not affected")
 
     def from_report(self, r) -> tuple[float | None, list[Observation]]:
@@ -86,6 +89,7 @@ class BehaviourReader:
             return []
         if self._t is not None and t < self._t - 1:     # the drone restarted: its clock went back
             self.people.clear()
+            self._watch.clear()
             self.told.clear()
         self._t = t
         new = []
@@ -100,37 +104,62 @@ class BehaviourReader:
                 continue
             if self.records:
                 self.records.track(o.person, point)
-            text = self._judge(track)
-            if text:
-                new.append(text)
+            new += self._judge(track, point.t)
         for person in [p for p, tr in self.people.items() if t - tr.last_t > FORGET_S]:
             del self.people[person]
-            self.told.pop(person, None)
+            self._watch.discard(person)
+        self.told = {k: v for k, v in self.told.items() if t - v[1] <= FORGET_S}
         return new
 
-    def _judge(self, track: PersonTrack) -> str | None:
-        b = recognise.near_fence(list(track.points), self.s)                # 2. Measure, 3. Recognise
-        told = self.told.get(track.person)
-        if b is None:
-            self.told.pop(track.person, None)       # the stay is over; a new one may be reported
-            return None
+    def worth_watching(self) -> set[int]:
+        """People the drone should keep looking at, so there's time to judge."""
+        return set(self._watch)
+
+    def _judge(self, track: PersonTrack, t: float) -> list[str]:
+        points, minute, new = list(track.points), self.minute_of_day(), []
+        maybe = recognise.may_be_staying(points[-60:], self.s)     # the last half minute
+        if maybe and not scoring.normal_here(maybe, self.cfg, minute):
+            self._watch.add(track.person)
+        else:
+            self._watch.discard(track.person)
+        for rule in recognise.RULES:
+            b = rule(points, self.s)                                        # 2. Measure, 3. Recognise
+            if b is None:
+                continue
+            s = scoring.score(b, self.cfg, minute)                          # 4. Score
+            if self._is_news(track.person, b.name, s.level, t):
+                text = self._report(track.person, b, s)
+                if text:
+                    new.append(text)
+        return new
+
+    def _is_news(self, person: int, name: str, level: str | None, t: float) -> bool:
+        """True the first time, and again only if the level goes up."""
+        if level is None and name != recognise.CANT_TELL:
+            return False
+        rank = scoring.LEVELS.index(level) if level else -1
+        before = self.told.get((person, name))
+        # Unseen for longer than a stay can survive: it ended, this is a new one.
+        if before is None or t - before[1] > self.s["near_fence"]["lost_s"] + 5:
+            self.told[person, name] = [rank, t]
+            return True
+        before[1] = t
+        if rank > before[0]:
+            before[0] = rank
+            return True
+        return False
+
+    def _report(self, person: int, b, s) -> str | None:
         if b.name == recognise.CANT_TELL:
-            if told is None:
-                self.told[track.person] = recognise.CANT_TELL
-                self.say(f"behaviour: can't tell what person #{track.person} is doing "
-                         "(too small, cut off or too far away to place)")
+            self.say(f"behaviour: can't tell what person #{person} is doing "
+                     "(too small, cut off or too far away to place)")
             return None
-        s = scoring.score(b, self.cfg, self.minute_of_day())                # 4. Score
-        levels = scoring.LEVELS
-        if s.level is None or (told in levels and levels.index(s.level) <= levels.index(told)):
-            return None
-        self.told[track.person] = s.level
         text = explain.sentence(b, s, self.s)                               # 5. Explain
         alert_id = ""
         if self.records:
             alert_id = self.records.alert({
-                "person": track.person, "level": s.level, "text": text, "behaviour": b.name,
-                "place": b.place, "north": round(b.position[0], 1), "east": round(b.position[1], 1),
+                "person": person, "level": s.level, "text": text, "behaviour": b.name,
+                "place": b.place or b.towards, "north": round(b.position[0], 1), "east": round(b.position[1], 1),
                 "watched_s": round(b.watched_s), "span_s": round(b.span_s),
                 "confidence": b.confidence, "points": s.points, "why": s.why})
         self.say(f"BEHAVIOUR {text}" + (f" [{alert_id}]" if alert_id else ""))

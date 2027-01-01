@@ -63,7 +63,9 @@ def test_time_out_of_view_is_not_counted_and_is_admitted():
     """In view 20 s, out 10 s, over and over: 6 minutes there, 4 watched."""
     w = dataclasses.replace(paths.WALKS["stands at night"], minutes=6,
                             where=lambda t: (38, 0) if t % 30 < 20 else None)
-    last = paths.play(w)[-1]
+    alerts = paths.play(w)
+    assert [a.split(":")[0] for a in alerts] == ["WATCH", "CHECK"]      # not again after each gap
+    last = alerts[-1]
     assert last.startswith("CHECK: one person was seen within 5 m")
     assert "3 minutes in total, over 4 minutes" in last
     assert "Confidence: medium (not in view the whole time)" in last
@@ -167,9 +169,44 @@ def test_a_fault_never_reaches_the_flight(tmp_path):
     assert reader.broken and len(said) == 1 and "flight is not affected" in said[0]
 
 
-def test_off_without_a_fence(tmp_path):
+def test_without_a_fence_staying_is_never_reported_but_running_is(tmp_path):
     reader, said = live(tmp_path, [report(i / 5) for i in range(1000)], config.Config())
-    assert not said and not reader.people
+    assert not said and not reader.worth_watching()
+    _, said = live(tmp_path, [report(i / 5, ground=(0, i * 0.8)) for i in range(40)], config.Config())
+    assert len(said) == 1 and "ran east" in said[0]
+
+
+# ---------- running ----------
+
+def test_running_sentence():
+    assert paths.play(paths.WALKS["runs at fence"])[-1] == (
+        "ALERT: one person ran towards the north fence at about 4 m/s for 3 seconds, "
+        "outside working hours. Confidence: high.")
+
+
+def test_running_with_vague_positions_is_not_guessed():
+    w = dataclasses.replace(paths.WALKS["runs at fence"], error_m=5)
+    assert paths.play(w) == []
+    w = dataclasses.replace(paths.WALKS["runs at fence"], error_m=3)
+    assert "Confidence: medium (position only known to about 3 m)" in paths.play(w)[-1]
+
+
+def test_shift_change_does_not_excuse_running_in_a_restricted_zone():
+    b = recognise.Behaviour(recognise.RUNNING, position=(35, 60), watched_s=4, speed_mps=4)
+    assert score.score(b, paths.site(), paths.SHIFT).level
+    b.position = (5, 0)
+    assert score.score(b, paths.site(), paths.SHIFT).level is None
+
+
+# ---------- asking the drone to keep looking ----------
+
+def test_asks_for_a_longer_look_only_where_it_matters():
+    for place, clock, wanted in (((38, 0), paths.NIGHT, {1}), ((28, 0), paths.NIGHT, set()),
+                                 ((38, -45), paths.NOON, set())):       # work area
+        r = BehaviourReader(paths.site(), say=lambda t: None, minute_of_day=lambda: clock)
+        for i in range(50):
+            r.observe(i / 5, [Observation(i / 5, 1, place)])
+        assert r.worth_watching() == wanted
 
 
 # ---------- records ----------

@@ -3,12 +3,13 @@
 # Gazebo, ArduPilot, test people and Kestrel each get their own tmux tab.
 #
 #   ./start_sim.sh          animated people (falls back to still ones)
+#   ./start_sim.sh linger   one person who stays by the fence, and a runner
 #   ./start_sim.sh still    the old still figures
 set -e
 PEOPLE=${1:-animated}
-case $PEOPLE in animated|still) ;; *) echo "usage: $0 [animated|still]"; exit 2 ;; esac
+case $PEOPLE in animated|linger|still) ;; *) echo "usage: $0 [animated|linger|still]"; exit 2 ;; esac
 cd ~/kestrel
-if [ "$PEOPLE" = animated ] && ! python3 sim/people.py download; then
+if [ "$PEOPLE" != still ] && ! python3 sim/people.py download; then
   echo "Using the still figures instead."
   PEOPLE=still
 fi
@@ -49,10 +50,12 @@ echo "ArduPilot is up. Giving it time to get a GPS lock..."
 sleep 20
 
 echo "Adding test people..."
-if [ "$PEOPLE" = animated ]; then
+if [ "$PEOPLE" != still ]; then
+  WHO=all
+  if [ "$PEOPLE" = linger ]; then WHO="linger run"; fi
   # Everyone, repeating for a long while. Ones with missing files are skipped.
   tmux new-window -t "$SESSION:" -n people \
-    "cd ~/kestrel && python3 sim/people.py play all --repeat 20; bash"
+    "cd ~/kestrel && python3 sim/people.py play $WHO --repeat 20; bash"
 else
   python3 sim/people.py spawn
 fi

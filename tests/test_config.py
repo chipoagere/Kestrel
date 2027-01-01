@@ -98,7 +98,7 @@ def test_missing_keys_take_defaults_and_assessment_merges(tmp_path):
     cfg = c.load(str(path))
     assert cfg.patrol_altitude_m == 10
     assert cfg.assessment["weights"]["running"] == 5
-    assert cfg.assessment["weights"]["no_ppe"] == 2   # kept from defaults
+    assert cfg.assessment["weights"]["loitering"] == 2   # kept from defaults
 
 
 def test_save_refuses_invalid_config(tmp_path):
@@ -133,9 +133,15 @@ def test_old_patrol_pitch_key_still_loads():
 
 
 def test_section_values_round_trip(tmp_path):
-    ppe = c.default_ppe()
-    ppe["model"] = "ppe.pt"
-    cfg = c.Config(ppe=ppe, investigate_at="HIGH")
+    detection = c.default_detection()
+    detection["model"] = "other.pt"
+    cfg = c.Config(detection=detection, investigate_at="HIGH")
     path = str(tmp_path / "config.yaml")
     c.save(cfg, path)
     assert c.load(path) == cfg
+
+
+def test_old_clothing_settings_still_load_but_are_dropped():
+    cfg = c.from_dict({"ppe": {"model": "x.pt"}, "assessment": {"weights": {"no_ppe": 9, "has_ppe": -9, "running": 5}}})
+    assert not hasattr(cfg, "ppe") and "ppe" not in c.to_dict(cfg)
+    assert not [w for w in cfg.assessment["weights"] if "ppe" in w] and cfg.assessment["weights"]["running"] == 5

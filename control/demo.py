@@ -18,7 +18,7 @@ DEMO_REASONS = [
     "+2 outside working hours (06:00-18:00)",
     "+2 present at night (19:00-05:00)",
     "+4 inside restricted zone",
-    "+2 no PPE seen",
+    "+2 inside fence buffer 'north fence strip'",
     "+2 loitering (~70 s)",
     "+2 moving fast (~4.1 m/s)",
     "+4 approaching the fence",

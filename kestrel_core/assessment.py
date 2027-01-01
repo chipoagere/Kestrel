@@ -4,7 +4,7 @@ Suspicion scoring: explainable rules, not a black box.
 Each rule that applies adds its configured weight and a plain-English reason,
 so a guard reading an alert can see exactly why the drone flagged someone and
 disagree with it. Deliberately limited to behaviour and context (where,
-when, how they move, whether they wear PPE). No face recognition and no
+when, how they move), never clothing or looks. No face recognition and no
 attempt to identify anyone: a track ID only means "the same shape in the
 video a moment ago". The output informs a human; it decides nothing.
 """
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 from collections import deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from . import geometry
 from .config import Config, within_hours
@@ -21,21 +21,12 @@ Point = tuple[float, float]
 
 # Keep about a loiter period's worth of positions; older ones aren't needed.
 HISTORY_SECONDS = 180
-PPE_VOTES = 15  # recent frames used to decide if PPE is worn
-
-
-@dataclass
-class PPE:
-    """None means "can't tell" (no PPE model, or person too small to judge)."""
-    hard_hat: bool | None = None
-    vest: bool | None = None
 
 
 @dataclass
 class Sighting:
     t: float                  # seconds (monotonic clock)
     ground: Point | None      # estimated (north, east), None if unknown
-    ppe: PPE = field(default_factory=PPE)
 
 
 class TrackHistory:
@@ -47,8 +38,6 @@ class TrackHistory:
         self.first_seen: float | None = None
         self.last_seen: float | None = None
         self.frames = 0
-        self._hat: deque[bool] = deque(maxlen=PPE_VOTES)
-        self._vest: deque[bool] = deque(maxlen=PPE_VOTES)
 
     def add(self, s: Sighting) -> None:
         if self.first_seen is None:
@@ -59,11 +48,6 @@ class TrackHistory:
             self.positions.append((s.t, s.ground[0], s.ground[1]))
         while self.positions and s.t - self.positions[0][0] > HISTORY_SECONDS:
             self.positions.popleft()
-        # PPE detections flicker frame to frame; a vote smooths that out.
-        if s.ppe.hard_hat is not None:
-            self._hat.append(s.ppe.hard_hat)
-        if s.ppe.vest is not None:
-            self._vest.append(s.ppe.vest)
 
     @property
     def position(self) -> Point | None:
@@ -71,11 +55,6 @@ class TrackHistory:
             return None
         _, n, e = self.positions[-1]
         return n, e
-
-    def ppe(self) -> PPE:
-        def vote(v):
-            return None if not v else sum(v) * 2 >= len(v)
-        return PPE(vote(self._hat), vote(self._vest))
 
     def speed(self, window_s: float) -> float | None:
         """Average ground speed over the last window. Single-frame speeds are
@@ -148,16 +127,6 @@ class Assessor:
             nonlocal score
             score += w[rule]
             reasons.append(f"{w[rule]:+g} {why}")
-
-        # --- Authorisation signals ---
-        ppe = h.ppe()
-        worn = [name for name, v in (("hard hat", ppe.hard_hat), ("hi-vis vest", ppe.vest)) if v]
-        if worn:
-            apply("has_ppe", "wearing " + " and ".join(worn))
-        elif ppe.hard_hat is False and ppe.vest is False:
-            apply("no_ppe", "no hard hat or hi-vis vest seen")
-        else:
-            reasons.append("+0 PPE unknown" + ("" if self.cfg.ppe["model"] else " (no PPE model loaded)"))
 
         pos = h.position
         if pos is None:

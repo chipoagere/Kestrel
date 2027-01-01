@@ -112,3 +112,57 @@ def unreadable_s(points: list[Point], fences, r: dict) -> float:
             break                               # a clear sighting: we could tell
         newer = p.t
     return total
+
+
+SPEED_WINDOW_S = 2.0        # speed is judged over this long; less is mostly noise
+FASTEST_HUMAN_MPS = 11.0    # quicker than this is the tracker swapping two people
+COMPASS = ("north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west")
+
+
+def compass(frm, to) -> str:
+    deg = math.degrees(math.atan2(to[1] - frm[1], to[0] - frm[0])) % 360
+    return COMPASS[int((deg + 22.5) // 45) % 8]
+
+
+@dataclass
+class Run:
+    lasted_s: float
+    speed_mps: float
+    start: tuple[float, float]
+    end: tuple[float, float]
+    error_m: float
+    detector: float
+
+
+def running(points: list[Point], r: dict) -> Run | None:
+    """The run still going on at the newest point, if there is one.
+
+    Every 2-second stretch of it has to be fast, so a single jump in the
+    position estimate never counts as running."""
+    clear: list[Point] = []
+    for p in reversed(points):
+        if p.north is None or p.error_m > r["max_error_m"]:
+            break
+        if clear:
+            dt = clear[-1].t - p.t
+            if dt > 1.5 or math.dist((p.north, p.east), (clear[-1].north, clear[-1].east)) > FASTEST_HUMAN_MPS * dt:
+                break
+        clear.append(p)
+    clear.reverse()                 # oldest first
+    first = None
+    for i in range(len(clear) - 1, -1, -1):
+        j = next((j for j in range(i - 1, -1, -1) if clear[i].t - clear[j].t >= SPEED_WINDOW_S), None)
+        if j is None:
+            break
+        a, b = clear[j], clear[i]
+        if math.dist((a.north, a.east), (b.north, b.east)) / (b.t - a.t) < r["speed_mps"]:
+            break
+        first = j
+    if first is None:
+        return None
+    run = clear[first:]
+    a, b = run[0], run[-1]
+    seconds = b.t - a.t
+    return Run(seconds, math.dist((a.north, a.east), (b.north, b.east)) / seconds,
+               (a.north, a.east), (b.north, b.east),
+               median(p.error_m for p in run), median(p.detector for p in run))
