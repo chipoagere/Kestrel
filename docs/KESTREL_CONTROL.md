@@ -34,8 +34,9 @@ the entry appears in the Windows Start menu, in the Ubuntu folder.
 ./kestrel-control --demo                           # pretend drone, clearly labelled
 ```
 
-The address can also be changed in the top bar: type it and press Enter, or
-use **Stop** / **Listen**. Any pymavlink address works (`tcp:`, `udp:`,
+The address can be changed in the top bar at any time: type a port (`5770`) or a
+full address and press Enter, or **Connect**. It's remembered for next time.
+Clear the box and press Enter to go back to the usual one. Any pymavlink address works (`tcp:`, `udp:`,
 `udpout:`, a serial port like `/dev/ttyUSB0,57600`).
 
 Port 5770 is an extra output that `start_sim.sh` asks MAVProxy for. Use it
@@ -43,7 +44,8 @@ rather than SITL's own ports (5760-5763): those accept one program per
 simulator run, so once something has connected and gone, reconnecting gets
 a connection with no data. 5770 accepts the app again every time, from
 Ubuntu or from the Windows .exe (WSL forwards `127.0.0.1` to Windows). If a
-port connects but sends nothing for 8 s, the status bar says so.
+port connects but sends nothing for 8 s, the status bar says so. Kestrel itself
+flies through 5762, so listening there can stop it reaching the drone.
 
 **NO LINK?** The reason is shown at the bottom right. Usually the simulator
 isn't running: run `./start_sim.sh` and the app connects by itself, no restart

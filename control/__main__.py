@@ -47,8 +47,9 @@ def parse_args(argv=None, kestrel_dir: str | None = None) -> argparse.Namespace:
                                 description="Kestrel Control: watch-only drone monitor.")
     p.add_argument("--demo", action="store_true",
                    help="simulated drone and alerts, clearly labelled; no real data is touched")
-    p.add_argument("--address", default=DEFAULT_ADDRESS,
-                   help=f"MAVLink address to listen on (default {DEFAULT_ADDRESS})")
+    p.add_argument("--address", default=None,
+                   help="MAVLink address to listen on (default: the one last typed "
+                        f"into the app, or {DEFAULT_ADDRESS})")
     p.add_argument("--config", default=local_config if os.path.exists(local_config)
                    else os.path.join(kdir, "config.yaml"),
                    help="site config with the perimeter and zones")

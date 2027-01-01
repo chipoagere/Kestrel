@@ -106,6 +106,7 @@ class Mission:
         self.investigated_ids: dict[int, float] = {}
         self.started = None
         self._entered = 0.0
+        self._entered_drone = None              # the same moment on the drone's clock
         self._last_send = -math.inf
         self._last_point = -math.inf
         self._ai_down = False
@@ -155,6 +156,7 @@ class Mission:
         old = self.state
         self.state = state
         self._entered = self.clock()
+        self._entered_drone = self.flight.telemetry().t_boot
         self._last_send = -math.inf
         self.alerts.info(f"STATE {old.name if old else '-'} -> {state.name}")
         # Wide for patrol, zoomed as well for a closer look at someone.
@@ -162,6 +164,14 @@ class Mission:
         on_enter = getattr(self, f"_on_{state.name.lower()}", None)
         if on_enter:
             on_enter()
+
+    def _in_state_s(self, tel, now) -> float:
+        """Seconds in this state as the drone lived them. A slow simulator may
+        fly only 4 s in our 60, which isn't long enough to call a climb failed.
+        On a real drone both clocks run at the same speed."""
+        if tel.t_boot is None or self._entered_drone is None or tel.t_boot < self._entered_drone:
+            return now - self._entered          # no drone clock, or the drone restarted
+        return tel.t_boot - self._entered_drone
 
     def _go_home(self, reason: str) -> None:
         self.alerts.warn(f"returning home: {reason}")
@@ -278,7 +288,7 @@ class Mission:
     def _tick_takeoff(self, tel, now) -> None:
         if tel.alt >= self.cfg.patrol_altitude_m * 0.95:
             self._enter(State.PATROL)
-        elif now - self._entered > TAKEOFF_TIMEOUT_S:
+        elif self._in_state_s(tel, now) > TAKEOFF_TIMEOUT_S:
             self._go_home("take-off did not reach patrol altitude")
 
     # ================= PATROL and SCAN =================
@@ -384,7 +394,7 @@ class Mission:
             return  # _follow gave up
         if self.plan and math.dist((tel.north, tel.east), self.plan[0]) < ARRIVE_TOLERANCE_M:
             self._enter(State.OBSERVE)
-        elif now - self._entered > INVESTIGATE_TIMEOUT_S:
+        elif self._in_state_s(tel, now) > INVESTIGATE_TIMEOUT_S:
             self.alerts.info("could not reach a watch point in time; resuming patrol")
             self._enter(State.RESUME)
 
@@ -546,7 +556,7 @@ class Mission:
 
     def _tick_resume(self, tel, now) -> None:
         if math.dist((tel.north, tel.east), self.resume_point) < ARRIVE_TOLERANCE_M \
-                or now - self._entered > RESUME_TIMEOUT_S:
+                or self._in_state_s(tel, now) > RESUME_TIMEOUT_S:
             self._enter(State.PATROL)
         elif now - self._last_send > RESEND_S:
             self._send_resume()

@@ -12,6 +12,7 @@ from dataclasses import dataclass, field
 
 import yaml
 
+from .link import clean_address
 from .site import LatLon, valid_latlon
 from .tiles import TileSource, check_source
 
@@ -22,7 +23,7 @@ HEADER = """\
 #   drone or the alert log. Set it to pin the map to a known spot.
 # tiles: where satellite imagery comes from. Any {z}/{x}/{y} tile server
 #   works; keep the credit accurate for the imagery you use.
-# last_home and map_style are written by the app.
+# address, last_home and map_style are written by the app.
 """
 
 
@@ -31,6 +32,7 @@ class Settings:
     home: LatLon | None = None
     last_home: LatLon | None = None
     map_style: str = "dark"
+    address: str | None = None      # MAVLink address last typed in; None: the usual one
     tiles: TileSource = field(default_factory=TileSource)
     problems: list[str] = field(default_factory=list)
 
@@ -56,6 +58,11 @@ def load(path: str) -> Settings:
         s.last_home = valid_latlon(data["last_home"])
     if data.get("map_style") in STYLES:
         s.map_style = data["map_style"]
+    if data.get("address"):
+        try:
+            s.address = clean_address(str(data["address"]))
+        except ValueError:
+            s.problems.append("address is not a MAVLink address; using the usual one")
     t = data.get("tiles")
     if isinstance(t, dict):
         try:
@@ -82,6 +89,7 @@ def save(s: Settings, path: str) -> None:
                   "credit": s.tiles.credit, "max_zoom": s.tiles.max_zoom},
         "last_home": [round(v, 7) for v in s.last_home] if s.last_home else None,
         "map_style": s.map_style,
+        "address": s.address,
     }
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

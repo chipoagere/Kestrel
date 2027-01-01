@@ -28,7 +28,7 @@ from .alerts_log import Alert, LogData, LogTail, resolve_snapshot
 from .behaviour_log import BehaviourTail
 from .cleared import Cleared
 from .demo import DemoAlerts, DemoDrone
-from .link import DEFAULT_ADDRESS, WatchLink, link_health
+from .link import DEFAULT_ADDRESS, WatchLink, clean_address, link_health, taken_by_kestrel
 from .qt_globe import GlobeView
 from .qt_map import SiteMap
 from .qt_reports import ReportsView
@@ -125,7 +125,7 @@ SHORT_BEHAVIOUR = {"staying near the fence": "FENCE", "running": "RUN"}
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, *, demo: bool, address: str = DEFAULT_ADDRESS,
+    def __init__(self, *, demo: bool, address: str | None = None,
                  config_path: str, log_path: str, snapshot_dir: str, reviews_path: str,
                  settings_path: str | None = None, home: tuple[float, float] | None = None,
                  cache_dir: str | None = None):
@@ -135,6 +135,7 @@ class MainWindow(QMainWindow):
         self.snapshot_dir = snapshot_dir
         self.settings_path = settings_path
         self.settings = settings_mod.load(settings_path)
+        address = address or self.settings.address or DEFAULT_ADDRESS
         self.fixed_home = home or self.settings.home
         self.home: tuple[float, float] | None = None
         self.home_source = ""
@@ -390,14 +391,16 @@ class MainWindow(QMainWindow):
 
         lay.addWidget(_label("MAVLINK", mono(7, 400, 125), "cap"), 0, Qt.AlignVCenter)
         lay.addSpacing(10)
+        self.btn_connect = QPushButton("Listen")
         self.address = QLineEdit("simulated" if self.demo else address)
         self.address.setFont(mono(9, 400, 100))
         self.address.setFixedWidth(220)
-        self.address.setToolTip("Any MAVLink address, e.g. tcp:127.0.0.1:5770, udp:0.0.0.0:14550")
+        self.address.setToolTip("Type a port (5770) or a full address (udp:0.0.0.0:14550), then press Enter.\n"
+                                "Clear it and press Enter to go back to the usual one.")
+        self.address.textChanged.connect(self._show_button)
         self.address.returnPressed.connect(self._reconnect)
         lay.addWidget(self.address, 0, Qt.AlignVCenter)
         lay.addSpacing(8)
-        self.btn_connect = QPushButton("Listen")
         self.btn_connect.setFont(sans(9.5))
         self.btn_connect.setToolTip("Start or stop listening. Nothing is sent to the drone.")
         self.btn_connect.clicked.connect(self._toggle_link)
@@ -639,28 +642,50 @@ class MainWindow(QMainWindow):
     # ---------- link ----------
 
     def _start_link(self) -> None:
-        self.link = WatchLink(self.address.text().strip() or DEFAULT_ADDRESS)
+        try:
+            address = clean_address(self.address.text())
+        except ValueError as e:
+            self.statusBar().showMessage(str(e), 15000)
+            return
+        self._stop_link()
+        self.address.setText(address)
+        self.link = WatchLink(address)
         self.link.start()
-        self.btn_connect.setText("Stop")
-        self.address.setEnabled(False)
+        self._show_button()
         self.map.trail.clear()
+        if taken_by_kestrel(address):             # not remembered, so it can't happen again unnoticed
+            self.statusBar().showMessage("Careful: that is one of the simulator's own ports. Listening there can "
+                                         "stop Kestrel reaching the drone. Use 5770 to watch.", 30000)
 
     def _stop_link(self) -> None:
         if self.link:
             self.link.stop()
             self.link = None
-        self.btn_connect.setText("Listen")
-        self.address.setEnabled(True)
+        self._show_button()
+
+    def _show_button(self) -> None:
+        """Stop while listening; Connect once a different address is typed."""
+        if not self.link:
+            self.btn_connect.setText("Listen")
+        else:
+            self.btn_connect.setText("Stop" if self.address.text().strip() == self.link.address else "Connect")
 
     def _toggle_link(self) -> None:
-        if self.link:
+        if self.link and self.btn_connect.text() == "Stop":
             self._stop_link()
         else:
-            self._start_link()
+            self._reconnect()
 
     def _reconnect(self) -> None:
-        self._stop_link()
+        """Use the address in the box, and remember it for next time."""
         self._start_link()
+        used = self.link.address if self.link else None
+        if used != self.address.text() or taken_by_kestrel(used):
+            return                                # it wasn't an address: nothing changed
+        remember = None if used == DEFAULT_ADDRESS else used
+        if self.settings.address != remember:
+            self.settings.address = remember
+            self._save_settings()
 
     # ---------- periodic updates ----------
 

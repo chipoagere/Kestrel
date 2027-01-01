@@ -377,3 +377,35 @@ def test_no_link_says_what_to_do():
     assert "10.0.0.9" in other and "start_sim" not in other     # a real drone isn't the sim
     assert "other Kestrel Control window" in link.explain_failure(
         link.SilentConnection("no data"), link.DEFAULT_ADDRESS)
+
+
+@pytest.mark.parametrize("typed,address", [
+    ("", "tcp:127.0.0.1:5770"), (" 5762 ", "tcp:127.0.0.1:5762"), ("10.0.0.5:5770", "tcp:10.0.0.5:5770"),
+    ("udp:0.0.0.0:14550", "udp:0.0.0.0:14550"), ("/dev/ttyUSB0,57600", "/dev/ttyUSB0,57600"), ("COM3", "COM3")])
+def test_addresses_people_type(typed, address):
+    from control.link import clean_address
+    assert clean_address(typed) == address
+
+
+@pytest.mark.parametrize("typed", ["banana", "tcp:5770", "tcp:127.0.0.1:99999", "0", "flight.log", "tcp:a b:1"])
+def test_things_that_are_not_addresses(typed):
+    from control.link import clean_address
+    with pytest.raises(ValueError):
+        clean_address(typed)
+
+
+def test_drone_with_rare_heartbeats_stays_connected():
+    """At 7% simulator speed heartbeats are 14 s apart but other data keeps coming."""
+    from types import SimpleNamespace
+    from control.link import apply_message, link_health
+    from kestrel_core.flight import Telemetry
+    def attitude(system):
+        return SimpleNamespace(get_type=lambda: "ATTITUDE", get_srcSystem=lambda: system, yaw=0.0)
+    t = Telemetry()
+    apply_message(t, attitude(1), 1.0, 1)
+    assert link_health(1.0, t.t_heartbeat) == "lost"       # the first heartbeat still has to come
+    t.t_heartbeat = 10.0
+    apply_message(t, attitude(1), 23.0, 1)
+    assert link_health(24.0, t.t_heartbeat) == "ok"
+    apply_message(t, attitude(255), 60.0, 1)               # somebody else's data doesn't count
+    assert link_health(60.0, t.t_heartbeat) == "lost"

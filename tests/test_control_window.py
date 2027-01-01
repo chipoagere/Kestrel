@@ -726,3 +726,47 @@ def test_photo_and_reasons_do_not_overlap_on_a_short_window(app, tmp_path, no_ne
     assert w.photo.geometry().bottom() < caption.geometry().top()
     assert w.d_reasons.geometry().bottom() < w.d_verdict.geometry().top()
     w.close()
+
+
+# ---------- changing the address ----------
+
+def test_address_can_be_changed_while_listening_and_is_remembered(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    assert w.address.isEnabled() and w.btn_connect.text() == "Stop"
+    w.address.setText("14550")
+    assert w.btn_connect.text() == "Connect"
+    w.btn_connect.click()
+    assert no_network[-1] == w.link.address == w.address.text() == "tcp:127.0.0.1:14550"
+    assert w.btn_connect.text() == "Stop"
+    w.close()
+    from control import settings
+    path = str(tmp_path / "kestrel_control.yaml")
+    assert settings.load(path).address == "tcp:127.0.0.1:14550"
+    again = qt_app.MainWindow(demo=False, config_path="none", log_path=str(tmp_path / "i.log"),
+                              snapshot_dir="", reviews_path=str(tmp_path / "r"), settings_path=path,
+                              cache_dir=str(tmp_path / "tiles"))
+    assert no_network[-1] == "tcp:127.0.0.1:14550"
+    again.address.setText("")
+    again._reconnect()                                    # cleared: back to the usual one
+    assert no_network[-1] == "tcp:127.0.0.1:5770" and settings.load(path).address is None
+    again.close()
+
+
+def test_a_mistyped_address_keeps_the_link_that_works(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    link = w.link
+    w.address.setText("banana")
+    w._reconnect()
+    assert w.link is link and len(no_network) == 1
+    assert "5770" in w.statusBar().currentMessage()
+    w.close()
+
+
+def test_kestrels_own_port_gives_a_warning_and_is_not_remembered(app, tmp_path, no_network):
+    from control import settings
+    w = _window(tmp_path)
+    w.address.setText("5762")
+    w._reconnect()
+    assert "stop Kestrel reaching the drone" in w.statusBar().currentMessage()
+    assert settings.load(str(tmp_path / "kestrel_control.yaml")).address is None
+    w.close()

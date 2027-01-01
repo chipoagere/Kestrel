@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import copy
 import math
+import re
 import threading
 import time
 from collections import deque
@@ -34,9 +35,37 @@ mavlink = mavutil.mavlink
 DEFAULT_ADDRESS = "tcp:127.0.0.1:5770"
 VIEWER_SYSID = 254
 ALLOWED_OUTGOING = frozenset({"REQUEST_DATA_STREAM"})
-STALE_AFTER_S = 3.0      # no heartbeat for this long: show the link as stale
+STALE_AFTER_S = 5.0      # nothing from the drone for this long: show the link as stale
 LOST_AFTER_S = 10.0      # ...and as lost after this long
 FIRST_HEARTBEAT_S = 8.0  # connected but silent this long: reconnect and say why
+SLOW_HEARTBEAT_S = 40.0  # ...but wait this long if other data is arriving: a simulator
+                         # at 7% speed sends its once-a-second heartbeat every 14 s
+KESTREL_PORTS = ("5760", "5761", "5762", "5763")    # the simulator's own, one program each
+_ADDRESS_RE = re.compile(r"^(tcp|tcpin|udp|udpin|udpout|udpbcast):[^\s:]+:(\d{1,5})$")
+_SERIAL_RE = re.compile(r"^(/dev/[^\s,]+|COM\d+)(,\d+)?$", re.I)
+
+
+def clean_address(text: str) -> str:
+    """What the user typed -> a MAVLink address. "5770" and "127.0.0.1:5770"
+    are understood; nothing at all means the usual address."""
+    text = text.strip()
+    if not text:
+        return DEFAULT_ADDRESS
+    if text.isdigit():
+        text = f"tcp:127.0.0.1:{text}"
+    elif re.match(r"^[\w.-]+:\d+$", text) and text.split(":")[0].lower() not in ("tcp", "udp", "tcpin", "udpin", "udpout"):
+        text = "tcp:" + text
+    m = _ADDRESS_RE.match(text)
+    if (m and 0 < int(m.group(2)) < 65536) or _SERIAL_RE.match(text):
+        return text
+    raise ValueError("Use a port like 5770, or a full address like tcp:127.0.0.1:5770 or udp:0.0.0.0:14550")
+
+
+def taken_by_kestrel(address: str) -> bool:
+    """The simulator's own ports take one program each, and Kestrel flies through one."""
+    kind, _, rest = address.partition(":")
+    host, _, port = rest.rpartition(":")
+    return kind == "tcp" and host in ("127.0.0.1", "localhost") and port in KESTREL_PORTS
 
 
 class WatchOnlyViolation(RuntimeError):
@@ -75,7 +104,7 @@ def guard_mav(mav) -> None:
 
 
 def link_health(now: float, t_heartbeat: float) -> str:
-    """'ok', 'stale' or 'lost' from the time of the last autopilot heartbeat."""
+    """'ok', 'stale' or 'lost' from when the drone was last heard."""
     if t_heartbeat <= 0:
         return "lost"
     age = now - t_heartbeat
@@ -87,6 +116,8 @@ def link_health(now: float, t_heartbeat: float) -> str:
 def apply_message(t: Telemetry, msg, now: float, target_system: int | None) -> str | None:
     """Update telemetry from one message. Returns autopilot text worth showing."""
     kind = msg.get_type()
+    if t.t_heartbeat > 0 and kind != "HEARTBEAT" and msg.get_srcSystem() == target_system:
+        t.t_heartbeat = now         # once it's known, anything it sends shows it's alive
     if kind == "HEARTBEAT":
         if (target_system is None or msg.get_srcSystem() == target_system) \
                 and msg.type != mavlink.MAV_TYPE_GCS \
@@ -182,6 +213,7 @@ class WatchLink:
     def _listen(self, conn) -> None:
         last_request = 0.0
         opened = time.monotonic()
+        heard = False                     # anything at all on this connection
         with self._lock:
             self._tel.t_heartbeat = 0.0   # a fresh connection must earn "connected"
         self.target_system = None
@@ -198,6 +230,7 @@ class WatchLink:
             msg = conn.recv_match(blocking=True, timeout=0.5)
             now = time.monotonic()
             if msg is not None and msg.get_type() != "BAD_DATA":
+                heard = True
                 if msg.get_type() == "HEARTBEAT" and self.target_system is None \
                         and msg.type != mavlink.MAV_TYPE_GCS \
                         and msg.autopilot != mavlink.MAV_AUTOPILOT_INVALID:
@@ -214,7 +247,7 @@ class WatchLink:
                 self.problem = ""
             if health == "lost" and self._tel.t_heartbeat > 0:
                 raise ConnectionError("heartbeat lost")
-            if self._tel.t_heartbeat == 0 and now - opened > FIRST_HEARTBEAT_S:
+            if self._tel.t_heartbeat == 0 and now - opened > (SLOW_HEARTBEAT_S if heard else FIRST_HEARTBEAT_S):
                 # Typical of SITL's own ports after another program has used
                 # them: the connection opens but nothing ever arrives.
                 raise SilentConnection("connected but no data; another program may "

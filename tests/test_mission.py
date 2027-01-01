@@ -512,3 +512,37 @@ def test_camera_does_not_pick_between_two_people(rig):
     for _ in range(8):
         rig.tick(0.5, {8: (76, 75), 9: (74, 75)})
     assert rig.mission.target_id == 7
+
+
+# ---------- slow simulator ----------
+
+def climb(rig, real_s, sim_speed):
+    rig.flight.tel.t_boot = 50.0
+    rig.mission.start()
+    for _ in range(int(real_s / 0.5)):
+        rig.flight.tel.t_boot += 0.5 * sim_speed
+        rig.tick(0.5)
+    return rig.mission.state
+
+
+def test_a_slow_simulator_gets_its_full_minute_to_climb(rig):
+    assert climb(rig, 300, sim_speed=0.07) == State.TAKEOFF
+    rig.flight.arrive()
+    assert rig.tick() == State.PATROL
+
+
+def test_a_drone_that_does_not_climb_still_goes_home_after_a_minute(rig):
+    assert climb(rig, 59, sim_speed=1.0) == State.TAKEOFF
+    for _ in range(6):
+        rig.flight.tel.t_boot += 0.5
+        rig.tick(0.5)
+    assert rig.mission.state == State.RETURN_HOME
+
+
+@pytest.mark.parametrize("boot", [None, 1.0])
+def test_take_off_limit_uses_our_clock_without_a_usable_drone_clock(rig, boot):
+    rig.flight.tel.t_boot = None if boot is None else 50.0
+    rig.mission.start()
+    rig.flight.tel.t_boot = boot                # never sent, or the drone restarted
+    rig.tick(61)
+    assert rig.mission.state == State.RETURN_HOME
