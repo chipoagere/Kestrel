@@ -1,24 +1,24 @@
 # Testing Kestrel in the simulator
 
-The scenario: three people, each testing a different rule. The site is a
-45 m square with a work area, a restricted fuel store and a strip along the
+The scenario: three people, each testing a different rule. The site is
+about 45 m across, with a work area, a restricted fuel store and a strip along the
 north fence. The layout is in `sim/kestrel_sim.yaml`, and the people
 positions are in `sim/people.py`.
 
 ```
  north
-   ^          walker (65,15) walks south to (43,15), just outside the fence
+   ^          walker (65,20) walks south to (43,20), just outside the fence
    |               |
  40 +--------------v-----------------+   <- north fence (perimeter)
    |  north fence strip (35..40)      |
    |                    +----------+  |
    |                    |fuel store|  |
    |                    | intruder |  |   restricted zone
-   |                    |  (32,32) |  |
+   |                    |  (28,36) |  |
    |  +--------+        +----------+  |
    |  |  pit   |                      |
    |  | worker |                      |   work area
-   |  | (12,8) |                      |
+   |  | (8,4)  |                      |
  -5 +--+--------+---------------------+
    -5   home (0,0)                    40  -> east
 ```
@@ -50,8 +50,13 @@ python3 sim/people.py play all --repeat 3
 | `worker` | walks round inside the pit |
 | `pace` | paces beside the fuel store for 90 s |
 | `run` | runs at 4 m/s to 3 m outside the north fence, then stands there |
-| `pass` | walks past, 6 m outside the north fence |
+| `pass` | walks past, 5 m outside the north fence |
 | `dig`, `crouch`, `climb`, `carry` | need your own Mixamo files, see below |
+
+Everyone stands where the patrol in `sim/kestrel_sim.yaml` looks. From 10 m up,
+with the camera tilted 45 deg, that's about 5 to 20 m in front of the drone. If
+you change the waypoints, run `pytest tests/test_animated_people.py`: it names
+anyone the drone would no longer see.
 
 Gazebo can't remove an animated person, so each leaves by itself at the end
 of its script. `people.py clear` only removes the still figures.

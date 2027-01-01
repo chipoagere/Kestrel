@@ -14,9 +14,10 @@ sys.path.insert(0, os.path.join(ROOT, "sim"))
 import animated as an  # noqa: E402
 import clips  # noqa: E402
 import people  # noqa: E402
-from kestrel_core import config, geometry  # noqa: E402
+from kestrel_core import config, geometry, targeting  # noqa: E402
 
-ZONES = {z.name: z for z in config.load(os.path.join(ROOT, "sim", "kestrel_sim.yaml")).zones}
+CFG = config.load(os.path.join(ROOT, "sim", "kestrel_sim.yaml"))
+ZONES = {z.name: z for z in CFG.zones}
 
 
 @pytest.fixture
@@ -56,11 +57,56 @@ def test_runner_runs_fast_enough_for_the_running_rule_and_ends_at_the_fence():
     step, _, ss = an.lay_out(an.SCENARIOS["run"]).parts[0]
     assert max(speeds(ss)) == pytest.approx(4.0, rel=0.01)
     assert max(speeds(ss)) > config.default_assessment()["running_speed_mps"]
-    assert (ss[-1].north, ss[-1].east) == pytest.approx((43, 15))
+    assert (ss[-1].north, ss[-1].east) == pytest.approx((43, 20))
 
 
 def test_passer_never_enters_a_zone():
     assert not any(geometry.point_in_polygon(p, z.points) for p in points("pass") for z in ZONES.values())
+
+
+# ---------- the drone can see them ----------
+
+def patrol_views(scan_deg=85):
+    """(drone, heading) about once a second round one lap. On a slow simulator
+    each waypoint's scan covers only about 85 of its 360 degrees, so that's
+    all we count on."""
+    views = []
+    for a, b in zip([CFG.perimeter[-1]] + CFG.perimeter, CFG.perimeter):
+        heading, length = targeting.bearing_deg(a, b), math.dist(a, b)
+        views += [((a[0] + (b[0] - a[0]) * m / length, a[1] + (b[1] - a[1]) * m / length), heading)
+                  for m in range(int(length))]
+        views += [(b, heading + d) for d in range(0, scan_deg + 1, 6)]
+    return views
+
+
+def in_view(drone, heading, person, height=1.7):
+    """Is the whole person, head to feet, in the wide camera's picture?"""
+    cam, tilt, h = targeting.CameraModel(640, 480, CFG.camera["hfov_deg"]), math.radians(-CFG.gimbal_pitch_deg), \
+        math.radians(heading)
+    n, e = person[0] - drone[0], person[1] - drone[1]
+    ahead, side = n * math.cos(h) + e * math.sin(h), e * math.cos(h) - n * math.sin(h)
+    for z in (0, height):
+        below = CFG.patrol_altitude_m - z
+        depth = ahead * math.cos(tilt) + below * math.sin(tilt)
+        if depth <= 0 or abs(side / depth * cam.focal_px) > 320 \
+                or abs((below * math.cos(tilt) - ahead * math.sin(tilt)) / depth * cam.focal_px) > 240:
+            return False
+    return True
+
+
+PLACES = {name: [(s.north, s.east) for _, _, ss in an.lay_out(sc).parts for s in ss]
+          for name, sc in an.SCENARIOS.items()}
+PLACES["run"] = [an.SCENARIOS["run"].steps[-1].points[0]]        # they start far outside on purpose
+PLACES |= {"still worker": [people.PEOPLE["worker"]], "still intruder": [people.PEOPLE["intruder"]],
+           "still walker at the fence": [people.WALK_TO]}
+
+
+@pytest.mark.parametrize("name", PLACES)
+def test_patrol_sees_everyone_for_several_seconds_a_lap(name):
+    views = patrol_views()
+    pts = PLACES[name]
+    seconds = sum(in_view(d, h, p) for d, h in views for p in pts) / len(pts)
+    assert seconds >= 9, f"{name} is in view for only {seconds:.0f} s a lap"
 
 
 # ---------- timing ----------
@@ -103,7 +149,7 @@ def test_actor_is_hidden_before_and_after(fake_clips):
 
 def test_gazebo_x_is_east_and_y_is_north(fake_clips):
     first = poses(actor("run").find("script").findall("trajectory")[1])[0]
-    assert first[:2] == [15, 65]
+    assert first[:2] == [20, 65]
     assert first[5] == pytest.approx(-math.pi / 2, abs=1e-3)      # facing south
 
 
@@ -175,7 +221,7 @@ def make_truth(tmp_path, name="run", repeat=1):
 def test_truth_says_who_did_what_where_and_when(tmp_path):
     t = make_truth(tmp_path)
     run, stand = t.data["actions"]
-    assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [65, 15], [43, 15])
+    assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [65, 20], [43, 20])
     assert run["start_sim"] == 50 and run["end_sim"] == stand["start_sim"] == pytest.approx(56.1)
     assert stand["where"] == {"zones": [], "nearest_zone": "north fence strip", "metres_away": 3.0}
     assert make_truth(tmp_path, "worker").data["actions"][0]["where"] == {"zones": ["pit"]}
@@ -231,4 +277,4 @@ def test_still_people_are_unchanged(monkeypatch):
     people.spawn("m.sdf")
     people.clear()
     assert [s for s, _ in sent] == ["create"] * 3 + ["remove"] * 3
-    assert 'name: "worker" pose: {position: {x: 8, y: 12, z: 0}}' in sent[0][1]
+    assert 'name: "worker" pose: {position: {x: 4, y: 8, z: 0}}' in sent[0][1]

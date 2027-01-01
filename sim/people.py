@@ -31,11 +31,11 @@ WORLD = "iris_runway"
 # Positions as (north, east) metres from the drone's take-off point, the
 # same frame as config.yaml. These match the zones in sim/kestrel_sim.yaml.
 PEOPLE = {
-    "worker": (12, 8),      # inside work area "pit"
-    "intruder": (32, 32),   # inside restricted zone "fuel store"
-    "walker": (65, 15),     # outside the north fence (fence at north = 40)
+    "worker": (8, 4),       # inside work area "pit"
+    "intruder": (28, 36),   # inside restricted zone "fuel store"
+    "walker": (65, 20),     # outside the north fence (fence at north = 40)
 }
-WALK_TO = (43, 15)          # stops 3 m outside the fence
+WALK_TO = (43, 20)          # stops 3 m outside the fence
 
 
 def gazebo_xy(north: float, east: float) -> tuple[float, float]:

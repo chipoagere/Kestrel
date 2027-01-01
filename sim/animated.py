@@ -86,25 +86,28 @@ class Scenario:
         return {s.clip for s in self.steps}
 
 
+# Placed for the patrol in kestrel_sim.yaml. At 10 m up, looking 45 degrees
+# down, the camera sees people roughly 5 to 20 m ahead: not underneath, and not
+# far away. tests/test_animated_people.py checks everyone gets looked at.
 SCENARIOS = {
     "worker": Scenario("worker", "worker walking round inside the pit", [
-        Step("walk", "walk", [(8, 3), (17, 3), (17, 12), (8, 12), (8, 3)] * 3, speed=1.2)]),
-    # 4 m legs, so they stay inside the 5 m loitering radius the whole time.
+        Step("walk", "walk", [(7, 2), (15, 2), (15, 8), (7, 8), (7, 2)] * 3, speed=1.2)]),
+    # Short legs, so they stay inside the 5 m loitering radius the whole time.
     "pace": Scenario("pacer", "person pacing beside the fuel store for 90 s", [
-        Step("pace", "walk", [(23.5, 25), (23.5, 29)], speed=1.0, seconds=90, back_and_forth=True)]),
+        Step("pace", "walk", [(23.5, 39), (27, 39)], speed=1.0, seconds=90, back_and_forth=True)]),
     "run": Scenario("runner", "person running to the north fence", [
-        Step("run", "run", [(65, 15), (43, 15)], speed=4.0),
-        Step("stand", "stand", [(43, 15)], seconds=15)]),
+        Step("run", "run", [(65, 20), (43, 20)], speed=4.0),
+        Step("stand", "stand", [(43, 20)], seconds=15)]),
     "pass": Scenario("passer", "person walking past, outside the north fence", [
-        Step("walk", "walk", [(46, -15), (46, 45)], speed=1.3)]),
+        Step("walk", "walk", [(45, -5), (45, 40)], speed=1.3)]),
     "dig": Scenario("digger", "person digging in the pit", [
-        Step("dig", "dig", [(12, 8)], seconds=40)]),
+        Step("dig", "dig", [(10, 5)], seconds=40)]),
     "crouch": Scenario("croucher", "person crouching beside the fuel store", [
-        Step("crouch", "crouch", [(23.5, 27)], seconds=40)]),
+        Step("crouch", "crouch", [(23.5, 37)], seconds=40)]),
     "climb": Scenario("climber", "person climbing at the north fence", [
-        Step("climb", "climb", [(40, 15)], seconds=30, facing_deg=180)]),
+        Step("climb", "climb", [(40, 21)], seconds=30, facing_deg=180)]),
     "carry": Scenario("carrier", "person carrying something away from the fuel store", [
-        Step("carry", "carry", [(24, 27), (12, 20)], speed=1.0)]),
+        Step("carry", "carry", [(24, 38), (14, 38)], speed=1.0)]),
 }
 
 
