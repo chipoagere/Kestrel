@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (QButtonGroup, QFrame, QHBoxLayout, QLabel, QLineE
                                QListWidget, QListWidgetItem, QMainWindow, QPushButton,
                                QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
 
-from kestrel_core import active_site
+from kestrel_core import active_site, gps_site
 from kestrel_core.behaviour import records as behaviour_records
 from kestrel_core.config import Config, ConfigError, load
 from kestrel_core.track import DIRNAME as TRACK_DIR, TrackStore, sample_from
@@ -32,6 +32,7 @@ from .link import DEFAULT_ADDRESS, WatchLink, clean_address, link_health, taken_
 from .qt_globe import GlobeView
 from .qt_map import SiteMap
 from .qt_reports import ReportsView
+from .qt_site import SitePage
 from .qt_tiles import TileLayer
 from .qt_when import WhenBar
 from .reviews import Reviews
@@ -185,7 +186,7 @@ class MainWindow(QMainWindow):
 
         nav = QHBoxLayout()
         nav.setContentsMargins(28, 18, 28, 0)
-        pages, self.page_buttons = _segmented([("live", "LIVE"), ("reports", "REPORTS")], self.set_page)
+        pages, self.page_buttons = _segmented([("live", "LIVE"), ("reports", "REPORTS"), ("site", "SITE")], self.set_page)
         nav.addWidget(pages)
         nav.addSpacing(18)
         self.btn_refresh = QPushButton("REFRESH")
@@ -221,6 +222,14 @@ class MainWindow(QMainWindow):
         self.pages = QStackedWidget()
         self.pages.addWidget(live)
         self.pages.addWidget(reports_page)
+        # The fence as GPS pins, saved next to the log. Editing it sends
+        # nothing to the drone. The demo keeps its pins in memory only.
+        self.site_page = SitePage(None if demo else os.path.join(self.log_dir, gps_site.DIRNAME))
+        fence_page = QWidget()
+        fl = QVBoxLayout(fence_page)
+        fl.setContentsMargins(28, 16, 28, 22)
+        fl.addWidget(self.site_page)
+        self.pages.addWidget(fence_page)
         outer.addWidget(self.pages, 1)
         self.setCentralWidget(root)
         self.page_buttons["live"].setChecked(True)
@@ -537,7 +546,7 @@ class MainWindow(QMainWindow):
 
     def set_page(self, name: str) -> None:
         self.page_buttons[name].setChecked(True)
-        self.pages.setCurrentIndex(0 if name == "live" else 1)
+        self.pages.setCurrentIndex(("live", "reports", "site").index(name))
 
     def _open_alert(self, key: str) -> None:
         self.set_page("live")

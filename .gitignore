@@ -5,6 +5,8 @@ config.yaml
 config.yaml.tmp
 active_site.yaml
 active_site.yaml.tmp
+# Fences as GPS pins: a mine's boundary is private.
+/sites/
 # Where the drone was, second by second.
 tracks/
 # Evidence produced at runtime.

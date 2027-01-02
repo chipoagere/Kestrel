@@ -1,0 +1,257 @@
+"""
+A site's fence as GPS pins: reading a location somebody typed or pasted, and
+keeping the pins in a private file on this computer.
+
+Nothing here flies anything, and nothing flies these pins yet: a site stays
+"confirmed: false" until the map and the checks exist.
+
+The rule throughout is never to guess. A pin in the wrong place is a drone in
+the wrong place, so anything unclear is refused with a message saying what to
+type instead.
+"""
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import dataclass, field
+from urllib.parse import parse_qs, unquote_plus, urlsplit
+
+import yaml
+
+DIRNAME = "sites"       # kept out of git by .gitignore: a mine's boundary is private
+EXAMPLES = "Try -20.1234, 30.5678 or 20\u00b07'24\"S 30\u00b034'4\"E, or a full Google Maps link."
+
+
+# ---------- reading one location ----------
+
+@dataclass
+class Location:
+    lat: float
+    lon: float
+    note: str = ""      # something the person should know, though it was accepted
+
+
+# The different marks phones and keyboards use, turned into plain ones.
+_PLAIN = str.maketrans({"\u2212": "-", "\u2013": "-", "\u00ba": "\u00b0", "\u02da": "\u00b0",
+                        "\u2032": "'", "\u2019": "'", "\u2018": "'", "\u00b4": "'",
+                        "\u2033": '"', "\u201d": '"', "\u201c": '"', "\u00a0": " ", "\u202f": " "})
+_NUM = r"\d+(?:\.\d+)?"
+
+
+def _half_pattern(n: str) -> str:
+    """One half of a location: a letter before or after, degrees, then maybe
+    minutes, then maybe seconds.  20.1234   -20.1234   20°7'24"S   S 20 7 24
+    The parts must have a mark or a space between them, so one number is never
+    cut in two."""
+    return (rf"(?P<before{n}>[NSEW])?\s*(?P<sign{n}>[+-])?\s*(?P<deg{n}>{_NUM})\s*°?"
+            rf"(?:(?<=[°\s])\s*(?P<min{n}>{_NUM})\s*'?"
+            rf"(?:(?<=['\s])\s*(?P<sec{n}>{_NUM})\s*(?:\"|'')?)?)?"
+            rf"\s*(?P<after{n}>[NSEW])?")
+
+
+_WITH_COMMA = re.compile(rf"\s*{_half_pattern('1')}\s*[,;]\s*{_half_pattern('2')}\s*", re.I)
+_DECIMAL_PAIR = re.compile(rf"\s*([+-]?{_NUM})\s+([+-]?{_NUM})\s*")
+_PAIR = re.compile(r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*")
+
+
+def parse_location(text: str) -> Location:
+    """Typed or pasted text -> a Location. Raises ValueError with a message
+    that can be shown to the person as it is."""
+    text = text.strip().translate(_PLAIN)
+    if not text:
+        raise ValueError(f"Type or paste a location first. {EXAMPLES}")
+    if re.match(r"(https?://|www\.|maps\.|goo\.gl|google\.)", text, re.I):
+        return _from_link(text)
+    return _from_text(text)
+
+
+def _from_text(text: str) -> Location:
+    halves = _split(text)
+    if halves is None:
+        raise ValueError(f"I can't read that as a location. {EXAMPLES}")
+    (a, a_letter, a_places), (b, b_letter, b_places) = halves
+    if bool(a_letter) != bool(b_letter):
+        raise ValueError("Only one half has a letter (N, S, E or W). Put one on both halves, or on neither.")
+    if a_letter:
+        # Letters say which half is which, so either order is fine.
+        if (a_letter in "NS") == (b_letter in "NS"):
+            raise ValueError("A location needs one N or S and one E or W.")
+        if a_letter in "EW":
+            a, b = b, a
+    loc = _checked(a, b)
+    if min(a_places, b_places) < 4:
+        loc.note = ("That location has few decimal places, so it could be tens or hundreds of metres out. "
+                    "Use at least 5 if you can.")
+    return loc
+
+
+def _split(text: str):
+    """Text -> two (degrees, letter, decimal places) halves, or None."""
+    m = _DECIMAL_PAIR.fullmatch(text)           # "-20.1234 30.5678", no comma
+    if m:
+        # Two whole numbers could be one half in degrees and minutes.
+        if "." not in m[1] or "." not in m[2]:
+            return None
+        return [(float(v), "", len(v.partition(".")[2])) for v in m.groups()]
+    if "," not in text and ";" not in text:
+        # No comma: split after the first N/S/E/W letter, or before the second.
+        letters = [x.start() for x in re.finditer("[NSEW]", text, re.I)]
+        if len(letters) != 2:
+            return None
+        starts_with_letter = text[:letters[0]].strip() == ""
+        cut = letters[1] if starts_with_letter else letters[0] + 1
+        text = text[:cut] + "," + text[cut:]
+    m = _WITH_COMMA.fullmatch(text)
+    return [_half(m, "1"), _half(m, "2")] if m else None
+
+
+def _half(m: re.Match, which: str) -> tuple[float, str, int]:
+    """Degrees, minutes and seconds -> degrees. A minute is 1/60 of a degree
+    and a second is 1/60 of a minute."""
+    g = {k: m[k + which] for k in ("before", "sign", "deg", "min", "sec", "after")}
+    if g["before"] and g["after"]:
+        raise ValueError("There are too many letters (N, S, E, W) in that location.")
+    letter = (g["before"] or g["after"] or "").upper()
+    if letter and g["sign"]:
+        raise ValueError("Use a minus sign or a letter (S or W), not both.")
+    if (g["min"] and "." in g["deg"]) or (g["sec"] and "." in g["min"]):
+        raise ValueError(f"I can't tell degrees, minutes and seconds apart there. {EXAMPLES}")
+    minutes, seconds = float(g["min"] or 0), float(g["sec"] or 0)
+    if minutes >= 60 or seconds >= 60:
+        raise ValueError("Minutes and seconds must be less than 60.")
+    value = float(g["deg"]) + minutes / 60 + seconds / 3600
+    if g["sign"] == "-" or letter in ("S", "W"):
+        value = -value
+    # How finely it was given, as decimal places of a degree. A whole second
+    # is about 30 m, close to 4 places; a whole minute is nearly 2 km.
+    places = len((g["sec"] or g["min"] or g["deg"]).partition(".")[2])
+    places += 4 if g["sec"] else 2 if g["min"] else 0
+    return value, letter, places
+
+
+def _checked(lat: float, lon: float) -> Location:
+    if abs(lat) > 90 and abs(lat) <= 180 and abs(lon) <= 90:
+        raise ValueError("Latitude can't be more than 90. The two numbers look swapped: latitude goes first.")
+    if abs(lat) > 90 or abs(lon) > 180:
+        raise ValueError("That isn't a place on Earth: latitude goes up to 90 and longitude up to 180.")
+    if lat == 0 and lon == 0:
+        raise ValueError("0, 0 is what a phone shows before it has a GPS fix. Wait for a fix and try again.")
+    return Location(lat, lon)
+
+
+def _from_link(text: str) -> Location:
+    """Coordinates written inside a Google Maps link. Never opens the link."""
+    url = urlsplit(text if "://" in text else "https://" + text)
+    host = (url.hostname or "").lower()
+    if host == "goo.gl" or host.endswith(".goo.gl"):
+        raise ValueError("That's a short link, with no coordinates in it. Open it in a browser, wait for the "
+                         "map, then copy the full link from the address bar.")
+    if not re.fullmatch(r"(www\.|maps\.)?google\.[a-z]{2,3}(\.[a-z]{2})?", host):
+        raise ValueError("That isn't a Google Maps link. Paste a full Google Maps link, or the coordinates.")
+    path, query = unquote_plus(url.path), parse_qs(url.query)
+
+    # 1. !3d..!4d.. is the place's own pin: the best answer when it's there.
+    pins = set(re.findall(r"!3d(-?\d+(?:\.\d+)?)!4d(-?\d+(?:\.\d+)?)", path))
+    if len(pins) > 1:
+        raise ValueError("That link has more than one place in it. Open just the one corner and copy its link.")
+    if pins:
+        return _checked(*map(float, pins.pop()))
+    # 2. A location somebody searched for or dropped a pin on.
+    parts = [query[k][0] for k in ("q", "query", "ll") if k in query]
+    parts += re.findall(r"/(?:place|search)/([^/@]+)", path)
+    for part in parts:
+        part = part.removeprefix("loc:").strip().translate(_PLAIN)
+        if _PAIR.fullmatch(part) or "\u00b0" in part:
+            return _from_text(part)
+    # 3. @lat,lon is only the middle of the screen.
+    m = re.search(r"/@(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)", path)
+    if m and "/dir/" not in path:
+        loc = _checked(float(m[1]), float(m[2]))
+        loc.note = ("That link only says where the middle of the map was, not where a pin was. "
+                    "Check it, or drop a pin on the corner and copy that link.")
+        return loc
+    raise ValueError("There are no coordinates in that link. In Google Maps, press and hold on the corner to "
+                     "drop a pin, then copy the numbers it shows.")
+
+
+# ---------- the pins ----------
+
+@dataclass
+class Pin:
+    lat: float
+    lon: float
+    name: str = ""
+
+
+@dataclass
+class GpsSite:
+    """The fence, as pins in order round the edge."""
+    name: str
+    pins: list[Pin] = field(default_factory=list)
+
+    def add(self, loc: Location, name: str = "") -> Pin:
+        for i, p in enumerate(self.pins):
+            # 6 decimal places is about 10 cm: the same location pasted twice.
+            if round(p.lat, 6) == round(loc.lat, 6) and round(p.lon, 6) == round(loc.lon, 6):
+                raise ValueError(f"That's exactly where pin {i + 1} already is.")
+        pin = Pin(loc.lat, loc.lon, name.strip())
+        self.pins.append(pin)
+        return pin
+
+    def move(self, index: int, by: int) -> int:
+        """Move a pin up (-1) or down (+1) the list. Returns where it is now."""
+        to = index + by
+        if 0 <= index < len(self.pins) and 0 <= to < len(self.pins):
+            self.pins.insert(to, self.pins.pop(index))
+            return to
+        return index
+
+
+# ---------- saving: one private file per site ----------
+
+def site_path(folder: str, name: str) -> str:
+    """Only letters, digits, - and _ reach the file name, so a site's name can
+    never point outside the folder."""
+    safe = re.sub(r"[^\w-]+", "_", name.strip()).strip("_")
+    if not safe:
+        raise ValueError("Give the site a name with letters or numbers in it.")
+    return os.path.join(folder, safe[:80] + ".yaml")
+
+
+def saved_sites(folder: str) -> list[str]:
+    """Paths of the saved sites, in name order."""
+    try:
+        return sorted(os.path.join(folder, f) for f in os.listdir(folder) if f.endswith(".yaml"))
+    except OSError:
+        return []
+
+
+def save(site: GpsSite, path: str) -> None:
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    data = {"name": site.name, "map_system": "WGS84", "confirmed": False,
+            "pins": [{"name": p.name, "lat": round(p.lat, 7), "lon": round(p.lon, 7)} for p in site.pins]}
+    tmp = path + ".tmp"
+    # 0o600: only this computer user can read it.
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write("# A site's fence, as GPS pins. PRIVATE: don't share it or put it on GitHub.\n")
+        yaml.safe_dump(data, f, sort_keys=False, allow_unicode=True)
+    os.replace(tmp, path)       # a crash can't leave half a file
+
+
+def load(path: str) -> GpsSite:
+    """Raises ValueError if the file can't be used, and never half-loads it: a
+    fence with a corner missing is a different fence."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = yaml.safe_load(f)
+        pins = [Pin(float(p["lat"]), float(p["lon"]), str(p.get("name") or "")) for p in data["pins"]]
+        for p in pins:
+            if not (math.isfinite(p.lat) and math.isfinite(p.lon)):
+                raise ValueError("a pin isn't a number")
+            _checked(p.lat, p.lon)
+        if data.get("map_system") != "WGS84":
+            raise ValueError("it isn't in WGS84, the system GPS uses")
+        return GpsSite(str(data["name"]), pins)
+    except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError) as e:
+        raise ValueError(f"Could not read {os.path.basename(path)}: {e}") from None

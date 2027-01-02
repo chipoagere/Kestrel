@@ -60,6 +60,7 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 |---|---|
 | `active_site.yaml` | Reads the perimeter and zones Kestrel is flying, and follows changes every second |
 | `config.yaml` (or `--config`) | Perimeter and zones to show until Kestrel has flown |
+| `sites/` | Saves the GPS pins from the SITE page, one private file per site, kept out of git |
 | `tracks/` | Reads where the drone was, one file per day |
 | `intrusions.log` | Reads alerts, and picks up new ones every second |
 | `behaviour/alerts.jsonl` | Reads the behaviour reader's alerts, every second |
@@ -71,6 +72,26 @@ A `config.yaml` next to the .exe still wins over the one in WSL.
 **Demo mode** shows a SIMULATED banner and uses a pretend drone and pretend
 alerts. It doesn't open a MAVLink link, read `intrusions.log` or save any
 answers.
+
+## The SITE page: the fence as GPS pins
+
+Stand at a corner, copy your location from your phone's map, paste it in and
+press **ADD PIN**. Go round the edge in order. Pins can be named, reordered and
+deleted, and every change is saved straight away.
+
+It accepts:
+
+- `-20.1234, 30.5678` (latitude first)
+- `20°07'24.2"S 30°34'04.1"E`, or `S 20 7 24.2, E 30 34 4.1`
+- a full Google Maps link with coordinates in it. Short links
+  (`maps.app.goo.gl`) have none: open one in a browser and copy the full link.
+
+Anything unclear is refused with the reason, never guessed. Phone GPS can be
+several metres out, so no pin is exact.
+
+**These pins can't be flown yet.** The map, the checks and Confirm come first.
+Until then the perimeter is still set in metres from take-off, in
+`python kestrel.py`'s setup questions or the config file.
 
 ## Alerts from the behaviour reader
 

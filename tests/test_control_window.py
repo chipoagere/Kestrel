@@ -778,3 +778,15 @@ def test_kestrels_own_port_gives_a_warning_and_is_not_remembered(app, tmp_path, 
     assert "stop Kestrel reaching the drone" in w.statusBar().currentMessage()
     assert settings.load(str(tmp_path / "kestrel_control.yaml")).address is None
     w.close()
+
+
+def test_site_page_opens_and_saves_next_to_the_log(app, tmp_path, no_network):
+    w = _window(tmp_path)
+    w.page_buttons["site"].click()
+    assert w.pages.currentWidget().isAncestorOf(w.site_page)
+    w.site_page.where.setText("-20.1234, 30.5678")
+    w.site_page.b_add.click()
+    assert (tmp_path / "sites" / "My_site.yaml").exists()
+    w.page_buttons["live"].click()
+    assert w.pages.currentIndex() == 0
+    w.close()
