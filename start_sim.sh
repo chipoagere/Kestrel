@@ -13,11 +13,12 @@ cd ~/kestrel
 START=""
 FLY="--config sim/kestrel_sim.yaml"
 if [ "$PEOPLE" = site ]; then
-  # The test people stand around the usual take-off point, so leave them out.
+  # The test people stand around the take-off point, wherever that is. On an
+  # odd-shaped site some may end up outside its fence.
   START="--custom-location=$(source ~/kestrel-ai/bin/activate && python sim/fly_site.py "$2" --where)"
   FLY="$FLY $(printf -- '--site %q' "$2")"
 fi
-if [ "$PEOPLE" != still ] && [ "$PEOPLE" != site ] && ! python3 sim/people.py download; then
+if [ "$PEOPLE" != still ] && ! python3 sim/people.py download; then
   echo "Using the still figures instead."
   PEOPLE=still
 fi
@@ -78,9 +79,7 @@ echo "ArduPilot is up. Giving it time to get a GPS lock..."
 sleep 20
 
 echo "Adding test people..."
-if [ "$PEOPLE" = site ]; then
-  echo "(none for a GPS site)"
-elif [ "$PEOPLE" != still ]; then
+if [ "$PEOPLE" != still ]; then
   WHO=all
   if [ "$PEOPLE" = linger ]; then WHO="linger run"; fi
   # Everyone, repeating for a long while. Ones with missing files are skipped.
