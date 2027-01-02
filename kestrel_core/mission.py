@@ -54,6 +54,7 @@ PERCEPTION_GRACE_S = 30        # YOLO takes a while to load at start-up
 SPOT_RADIUS_M = 15             # "same place" for the don't-reinvestigate rule
 MODE_GRACE_S = 2               # mode reports can flicker during a change
 ZOOM_WAIT_S = 3.0              # how long a clip waits for the zoomed view to start
+HOMING_TIMEOUT_S = 900         # flying home round a corner of the fence: then just RTL
 SCAN_TURNS = 4                 # 4 x 90 deg = a full look around
 
 RANK = {level: i for i, level in enumerate(LEVELS)}
@@ -100,6 +101,11 @@ class Mission:
         self.wp = 0
         self.lap = 1
         self.resume_point = None
+        self.home = (0.0, 0.0)
+        # Only with a GPS fence: the stop being flown to on the way to the
+        # real target, when a straight line would cut across the fence.
+        self._via = None
+        self._homing = False                    # flying home ourselves, before handing over to RTL
         self.target_id = None
         self.plan = None                        # (watch point, person position then)
         self.investigated: list[tuple[float, tuple[float, float]]] = []
@@ -117,6 +123,9 @@ class Mission:
     def start(self) -> None:
         """Call once the drone is armed in GUIDED."""
         self.started = self.clock()
+        if self.cfg.fence:
+            tel = self.flight.telemetry()
+            self.home = (tel.north, tel.east)
         if self.flight.takeoff(self.cfg.patrol_altitude_m):
             self._enter(State.TAKEOFF)
         else:
@@ -188,7 +197,8 @@ class Mission:
         if tel.t_position and now - tel.t_position > POSITION_STALE_S:
             return "position updates stopped"
         if not self.flight.gate.position_ok(tel.north, tel.east):
-            return f"outside the geofence at ({tel.north:.1f}, {tel.east:.1f})"
+            where = "too near the fence, or past it," if self.cfg.fence else "outside the geofence"
+            return f"{where} at ({tel.north:.1f}, {tel.east:.1f})"
         return None
 
     def _operator_took_over(self, tel, now) -> bool:
@@ -291,6 +301,25 @@ class Mission:
         elif self._in_state_s(tel, now) > TAKEOFF_TIMEOUT_S:
             self._go_home("take-off did not reach patrol altitude")
 
+    # ================= going round the fence's corners =================
+
+    def _next_stop(self, goal):
+        """Where to fly now to get to `goal`: straight there, or first to a
+        corner if the fence is in the way. None if there's no safe way."""
+        self._via = None
+        if not self.cfg.fence:
+            return goal
+        tel = self.flight.telemetry()
+        way = self.flight.gate.ways.find((tel.north, tel.east), tuple(goal))
+        if way is None:
+            return None
+        if len(way) > 1:
+            self._via = way[0]
+        return way[0]
+
+    def _at_via(self, tel) -> bool:
+        return self._via is not None and math.dist((tel.north, tel.east), self._via) < WAYPOINT_TOLERANCE_M
+
     # ================= PATROL and SCAN =================
 
     def _on_patrol(self) -> None:
@@ -301,8 +330,8 @@ class Mission:
         now = self.clock()
         people = self._people(now)
         for _ in range(len(self.cfg.perimeter)):
-            n, e = self.cfg.perimeter[self.wp]
-            if self.flight.goto(n, e, self.cfg.patrol_altitude_m, people=people):
+            stop = self._next_stop(self.cfg.perimeter[self.wp])
+            if stop and self.flight.goto(*stop, self.cfg.patrol_altitude_m, people=people):
                 self._last_send = now
                 return
             # A person is standing within the standoff of this corner: skip it
@@ -325,7 +354,7 @@ class Mission:
             self.alerts.info(f"reached waypoint {self.wp + 1} ({n:g}, {e:g}); battery "
                              f"{tel.battery_pct}%; scanning")
             self._enter(State.SCAN)
-        elif now - self._last_send > RESEND_S:
+        elif self._at_via(tel) or now - self._last_send > RESEND_S:
             # Re-aim too: a lost or early (mount not ready) gimbal command
             # would otherwise leave the camera wherever it was.
             self.flight.point_gimbal(self.patrol_pitch)
@@ -548,8 +577,9 @@ class Mission:
         self._send_resume()
 
     def _send_resume(self) -> None:
-        if self.resume_point is None or not self.flight.goto(
-                *self.resume_point, self.cfg.patrol_altitude_m, people=self._people(self.clock())):
+        stop = self._next_stop(self.resume_point) if self.resume_point else None
+        if stop is None or not self.flight.goto(
+                *stop, self.cfg.patrol_altitude_m, people=self._people(self.clock())):
             self._enter(State.PATROL)   # carry on to the next corner instead
             return
         self._last_send = self.clock()
@@ -558,21 +588,64 @@ class Mission:
         if math.dist((tel.north, tel.east), self.resume_point) < ARRIVE_TOLERANCE_M \
                 or self._in_state_s(tel, now) > RESUME_TIMEOUT_S:
             self._enter(State.PATROL)
-        elif now - self._last_send > RESEND_S:
+        elif self._at_via(tel) or now - self._last_send > RESEND_S:
             self._send_resume()
 
     # ================= RETURN_HOME / MANUAL / LANDED =================
 
     def _on_return_home(self) -> None:
         self.alerts.stop_clip()
+        self._rtl_tries = 0
+        # RTL flies home in a straight line. If that would cross the fence,
+        # fly round first and hand over to RTL once the line home is clear.
+        self._homing = self.cfg.fence and not self._home_is_clear()
+        if self._homing:
+            self.alerts.info("the straight line home crosses the fence; flying round it first")
+            self._fly_homewards()
+        else:
+            self._rtl()
+
+    def _rtl(self) -> None:
+        self._homing = False
         self.flight.rtl()
-        self._rtl_tries = 1
+        self._rtl_tries += 1
         self._last_send = self.clock()
+
+    def _home_is_clear(self) -> bool:
+        tel = self.flight.telemetry()
+        return self.flight.gate.ways.open((tel.north, tel.east), self.home)
+
+    def _fly_homewards(self) -> None:
+        stop = self._next_stop(self.home)
+        if stop is None or not self.flight.goto(*stop, self.cfg.patrol_altitude_m):
+            self.alerts.warn("no safe way round; going straight home")
+            self._rtl()
+            return
+        self._last_send = self.clock()
+
+    def _tick_homing(self, tel, now) -> None:
+        if self._operator_took_over(tel, now):
+            self._homing = False
+            self.alerts.warn(f"flight mode changed to {tel.mode} outside Kestrel; "
+                             "Kestrel stops sending commands (MANUAL)")
+            self._enter(State.MANUAL)
+        elif self._home_is_clear():
+            self._rtl()
+        elif (now - tel.t_position > POSITION_STALE_S or self._in_state_s(tel, now) > HOMING_TIMEOUT_S
+              or (tel.battery_pct is not None and tel.battery_pct <= self.cfg.battery_return_pct / 2)):
+            # Blind, stuck or nearly empty: getting down matters more.
+            self.alerts.warn("can't keep flying round; going straight home")
+            self._rtl()
+        elif self._at_via(tel) or now - self._last_send > RESEND_S:
+            self._fly_homewards()
 
     def _tick_return_home(self, tel, now) -> None:
         if not tel.armed and now - self._entered > 2:
             self.alerts.info("landed and disarmed")
             self._enter(State.LANDED)
+            return
+        if self._homing:
+            self._tick_homing(tel, now)
             return
         if tel.mode not in ("RTL", "LAND") and now - self._last_send > RESEND_S:
             # The mode change didn't stick; try again, then fall back to LAND

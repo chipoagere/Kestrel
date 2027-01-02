@@ -12,6 +12,7 @@ from . import measure
 
 NEAR_FENCE = "staying near the fence"
 RUNNING = "running"
+CROSSING = "crossing the fence"
 CANT_TELL = "can't tell"
 ENOUGH_TO_LOOK_S = 5       # by the fence this long: worth hovering to see more
 CONFIDENCE = ("low", "medium", "high")
@@ -75,10 +76,21 @@ def running(points, settings: dict) -> Behaviour | None:
                      heading=measure.compass(run.start, run.end), towards=towards)
 
 
-RULES = (near_fence, running)
+def crossing(points, settings: dict) -> Behaviour | None:
+    """Somebody was clearly on one side of a fence and is now on the other."""
+    for f in settings["fences"]:
+        c = measure.crossing(points, f["points"], settings["crossing"])
+        if c:
+            confidence, doubts = _how_sure(c, settings["position"])
+            return Behaviour(CROSSING, f["name"], c.took_s, c.took_s, c.end, confidence, doubts,
+                             heading=measure.compass(c.start, c.end))
+    return None
 
 
-def _how_sure(seen: "measure.Stay | measure.Run", limits: dict) -> tuple[str, list[str]]:
+RULES = (near_fence, running, crossing)
+
+
+def _how_sure(seen: "measure.Stay | measure.Run | measure.Crossing", limits: dict) -> tuple[str, list[str]]:
     """Start at high and drop one step for each reason to doubt it."""
     doubts = []
     if seen.error_m > limits["good_error_m"]:

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 
 from .. import geometry
 from ..config import within_hours
-from .recognise import CANT_TELL, NEAR_FENCE, RUNNING, Behaviour
+from .recognise import CANT_TELL, CROSSING, NEAR_FENCE, RUNNING, Behaviour
 
 LEVELS = ("WATCH", "CHECK", "ALERT")
 EDGE_M = 2.0        # positions wobble: this close to a work area counts as in it
@@ -68,6 +68,8 @@ def score(b: Behaviour, cfg, minute_of_day: int) -> Score:
         add("running", f"running at about {b.speed_mps:.0f} m/s for {b.watched_s:.0f} s")
         if b.towards:
             add("towards_fence", f"towards the {b.towards}")
+    elif b.name == CROSSING:
+        add("crossing", f"crossed the {b.place}")
     if not working:
         add("outside_working_hours", "outside working hours")
     restricted = next((z.name for z in cfg.zones if z.kind == "restricted"

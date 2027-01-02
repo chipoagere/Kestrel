@@ -76,6 +76,11 @@ class Flight:
         self._gimbal_warned = False
         self._measured_pitch: tuple[float, float] | None = None  # (pitch vs horizon, time)
         self._vehicle_pitch_deg = 0.0
+        # For loading the backup fence into the autopilot:
+        self._params: dict[str, tuple[float, int]] = {}     # name -> (value, type), as last reported
+        self._fence_points: list[tuple[float, float]] = []
+        self._fence_answer: int | None = None
+        self._before: dict[str, float] = {}                 # its fence settings before we changed them
 
     # ---------- connection and telemetry ----------
 
@@ -182,6 +187,14 @@ class Flight:
                 # Quaternion -> pitch (standard aerospace formula).
                 s = max(-1.0, min(1.0, 2 * (w * y - z * x)))
                 self._measured_pitch = (math.degrees(math.asin(s)) + self._vehicle_pitch_deg, now)
+        elif kind == "PARAM_VALUE":
+            self._params[msg.param_id] = (msg.param_value, msg.param_type)
+        elif kind in ("MISSION_REQUEST", "MISSION_REQUEST_INT"):
+            if msg.mission_type == mavlink.MAV_MISSION_TYPE_FENCE:
+                self._send_fence_point(msg.seq)
+        elif kind == "MISSION_ACK":
+            if msg.mission_type == mavlink.MAV_MISSION_TYPE_FENCE:
+                self._fence_answer = msg.type
         elif kind == "COMMAND_ACK" and msg.command in (
                 mavlink.MAV_CMD_DO_GIMBAL_MANAGER_PITCHYAW, mavlink.MAV_CMD_DO_MOUNT_CONTROL):
             self._gimbal_ack(msg.command, msg.result)
@@ -214,6 +227,95 @@ class Flight:
         p = list(params) + [0] * (7 - len(params))
         self._send(lambda: self.m.mav.command_long_send(
             self.m.target_system, self.m.target_component, cmd, 0, *p))
+
+    # ---------- the autopilot's own fence, as a backup ----------
+
+    def _param(self, name: str, timeout: float = 10) -> tuple[float, int]:
+        """Ask the autopilot for one of its settings."""
+        self._params.pop(name, None)
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            self._send(lambda: self.m.mav.param_request_read_send(
+                self.m.target_system, self.m.target_component, name.encode(), -1))
+            for _ in range(10):
+                time.sleep(0.1)
+                if name in self._params:
+                    return self._params[name]
+        raise FlightError(f"the autopilot didn't say what {name} is")
+
+    def _set_param(self, name: str, value: float) -> None:
+        """Change a setting, and read it back to be sure."""
+        for _ in range(3):
+            kind = self._param(name)[1]
+            self._send(lambda: self.m.mav.param_set_send(
+                self.m.target_system, self.m.target_component, name.encode(), value, kind))
+            time.sleep(0.2)
+            if self._param(name)[0] == value:
+                return
+        raise FlightError(f"the autopilot wouldn't set {name} to {value:g}")
+
+    def _send_fence_point(self, i: int) -> None:
+        if 0 <= i < len(self._fence_points):
+            lat, lon = self._fence_points[i]
+            self._send(lambda: self.m.mav.mission_item_int_send(
+                self.m.target_system, self.m.target_component, i, mavlink.MAV_FRAME_GLOBAL,
+                mavlink.MAV_CMD_NAV_FENCE_POLYGON_VERTEX_INCLUSION, 0, 0, len(self._fence_points), 0, 0, 0,
+                round(lat * 1e7), round(lon * 1e7), 0, mavlink.MAV_MISSION_TYPE_FENCE))
+
+    def load_fence(self, points: list[tuple[float, float]]) -> None:
+        """Give the autopilot the same fence as (lat, lon) corners. If this
+        program fails, the autopilot still comes home when it nears the line.
+        Replaces any fence already on the drone."""
+        if not self.m.mavlink20():
+            # Older messages can't say "this is a fence", and would replace
+            # the drone's stored mission instead.
+            raise FlightError("this link is too old (MAVLink 1) to load a fence")
+        for name in ("FENCE_ENABLE", "FENCE_TYPE", "FENCE_ACTION"):
+            self._before.setdefault(name, self._param(name)[0])
+        self._fence_points, self._fence_answer = list(points), None
+        for _ in range(3):
+            self._send(lambda: self.m.mav.mission_count_send(
+                self.m.target_system, self.m.target_component, len(points), mavlink.MAV_MISSION_TYPE_FENCE))
+            end = time.monotonic() + 10
+            while self._fence_answer is None and time.monotonic() < end:
+                time.sleep(0.05)
+            if self._fence_answer is not None:
+                break
+        if self._fence_answer != mavlink.MAV_MISSION_ACCEPTED:
+            raise FlightError(f"the autopilot didn't accept the fence (answer {self._fence_answer})")
+        # Use the corners (4). Switch off the circle (2): a big site is wider
+        # than its default. Keep a height limit (1) only if one was in use.
+        height = int(self._before["FENCE_TYPE"]) & 1 if self._before["FENCE_ENABLE"] else 0
+        self._set_param("FENCE_TYPE", 4 | height)
+        self._set_param("FENCE_ACTION", 1)          # 1: fly home, or land if it can't
+        self._set_param("FENCE_ENABLE", 1)
+        self.log(f"Fence loaded into the autopilot as a backup ({len(points)} corners)")
+
+    def put_fence_settings_back(self) -> None:
+        """After landing, so the next flight somewhere else isn't refused."""
+        if not self._before or self.telemetry().armed:
+            return
+        for name in ("FENCE_ENABLE", "FENCE_TYPE", "FENCE_ACTION"):
+            if name in self._before:
+                self._set_param(name, self._before[name])
+        self._before = {}
+
+    def wait_position(self, timeout: float = 120) -> Telemetry:
+        """Wait until the drone knows where it is and that has settled."""
+        end, last = time.monotonic() + timeout, None
+        while time.monotonic() < end:
+            t = self.telemetry()
+            if t.t_position and t.lat and t.lon and time.monotonic() - t.t_position < 2:
+                spot = (t.lat, t.lon, t.north, t.east)
+                # Still for 3 seconds: within half a metre, said both ways.
+                if last and math.dist(spot[2:], last[0][2:]) < 0.5 \
+                        and math.dist(spot[:2], last[0][:2]) < 0.5 / 111319:
+                    if time.monotonic() - last[1] >= 3:
+                        return t
+                else:
+                    last = (spot, time.monotonic())
+            time.sleep(0.2)
+        raise FlightError("the drone doesn't have a steady GPS position")
 
     # ---------- mode, arming, take-off ----------
 
@@ -256,8 +358,14 @@ class Flight:
             raise FlightError(f"armed in {mode} instead of GUIDED; disarmed for safety, try again")
         self.log("Armed in GUIDED")
 
+    def disarm(self) -> None:
+        self._command(mavlink.MAV_CMD_COMPONENT_ARM_DISARM, 0)
+
     def takeoff(self, alt: float) -> bool:
-        problems = self.gate.check_target(0.0, 0.0, alt, investigating=False)
+        t = self.telemetry()
+        # With a GPS fence, check the spot it's really standing on.
+        spot = (t.north, t.east) if self.gate.ways else (0.0, 0.0)
+        problems = self.gate.check_target(*spot, alt, investigating=False)
         if problems:
             self.log("REFUSED take-off: " + "; ".join(problems))
             return False
@@ -269,6 +377,9 @@ class Flight:
     def goto(self, north: float, east: float, alt: float, *, yaw_deg: float | None = None,
              investigating: bool = False, people=()) -> bool:
         problems = self.gate.check_target(north, east, alt, investigating=investigating, people=people)
+        if self.gate.ways:
+            t = self.telemetry()
+            problems += self.gate.check_path((t.north, t.east), (north, east))
         if problems:
             self.log(f"REFUSED move to ({north:.1f}, {east:.1f}, {alt:.1f} m): " + "; ".join(problems))
             return False

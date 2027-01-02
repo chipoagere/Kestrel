@@ -2,7 +2,8 @@
 The SITE page: build a site's fence from GPS pins, on a map.
 
 It only edits a file on this computer. Like the rest of Kestrel Control it
-sends nothing to the drone, and nothing flies these pins yet.
+sends nothing to the drone. Kestrel itself checks the site again before it
+flies it (kestrel_core/gps_flight.py).
 
 Every change is saved straight away, because the person may be walking from
 corner to corner and close the laptop in between.
@@ -13,11 +14,11 @@ import copy
 import os
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFrame, QHBoxLayout,
-                               QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton, QTableWidget,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QHBoxLayout,
+                               QHeaderView, QInputDialog, QLabel, QLineEdit, QPushButton, QScrollArea, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from kestrel_core import gps_site
+from kestrel_core import boundary_files, gps_site
 
 from .qt_pinmap import PinMap
 from .qt_tiles import TileLayer
@@ -49,6 +50,7 @@ class SitePage(QWidget):
         self.folder = folder
         self.home = None            # the drone's take-off point, if known: where an empty map starts
         self.shape = gps_site.Shape()
+        self.stops: list[str] = []      # what has to be fixed before it can be confirmed
         self._hold_view = False
         self._sure = False          # CONFIRM was pressed once; the next press is the real one
         self.site: gps_site.GpsSite | None = None
@@ -91,6 +93,9 @@ class SitePage(QWidget):
         top.addWidget(self.picker)
         self.b_new = self._button("NEW SITE", self._new_site)
         top.addWidget(self.b_new)
+        self.b_upload = self._button("UPLOAD FILE", self._choose_file)
+        self.b_upload.setToolTip("KML, GPX, GeoJSON or CSV. It becomes a new site for you to check.")
+        top.addWidget(self.b_upload)
         lay.addLayout(top)
 
         how = QLabel("Stand at a corner, copy your location from your phone's map and paste it here. "
@@ -148,7 +153,25 @@ class SitePage(QWidget):
 
         self.facts = QLabel("")
         self.facts.setWordWrap(True)
-        lay.addWidget(self.facts)
+        self.warnings = QLabel("")
+        self.warnings.setObjectName("muted")
+        self.warnings.setWordWrap(True)
+        # A box of fixed height that scrolls, so a long warning never pushes
+        # the page about while someone is clicking on the map.
+        inside = QWidget()
+        box = QVBoxLayout(inside)
+        box.setContentsMargins(0, 0, 8, 0)
+        box.addWidget(self.facts)
+        box.addWidget(self.warnings)
+        box.addStretch(1)
+        scroll = QScrollArea()
+        scroll.setWidget(inside)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setFixedHeight(120)
+        scroll.setStyleSheet("QScrollArea, QScrollArea > QWidget > QWidget { background: transparent; }")
+        lay.addWidget(scroll)
         row = QHBoxLayout()
         gap = QLabel("Safety gap: fly this far inside the fence")
         gap.setObjectName("muted")
@@ -161,6 +184,19 @@ class SitePage(QWidget):
         self.gap.setKeyboardTracking(False)     # wait until they've finished typing
         self.gap.valueChanged.connect(self._gap_changed)
         row.addWidget(self.gap)
+        lay.addLayout(row)
+        row = QHBoxLayout()
+        label = QLabel("How long one battery flies")
+        label.setObjectName("muted")
+        row.addWidget(label, 1)
+        self.battery = QDoubleSpinBox()
+        self.battery.setRange(*gps_site.BATTERY_RANGE_MIN)
+        self.battery.setDecimals(0)
+        self.battery.setSuffix(" min")
+        self.battery.setValue(gps_site.BATTERY_MIN)
+        self.battery.setKeyboardTracking(False)
+        self.battery.valueChanged.connect(self._battery_changed)
+        row.addWidget(self.battery)
         lay.addLayout(row)
         self.b_confirm = self._button("CONFIRM THIS FENCE", self.confirm)
         lay.addWidget(self.b_confirm)
@@ -215,6 +251,7 @@ class SitePage(QWidget):
         self.home = home
         if not (self.site and self.site.pins):
             self._show_map(fit=True)
+        self._show_facts()          # it can now say if the drone is far away
 
     def _set_style(self, name: str) -> None:
         if not self.tiles:
@@ -309,6 +346,91 @@ class SitePage(QWidget):
             return False
         return self._keep(gps_site.GpsSite(name.strip()), path, f"New site: {name.strip()}. Add its first corner.")
 
+    # ---------- a boundary file ----------
+
+    def _choose_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Upload a boundary file", "", "Boundary files (*.kml *.kmz *.gpx *.geojson *.json *.csv)")
+        if path:
+            self.upload(path)
+
+    def _pick(self, title: str, question: str, options: list[str]) -> int | None:
+        """Ask the person to choose. Starts on a blank line, so pressing Enter
+        by habit never picks one for them."""
+        blank = "Choose..."
+        text, ok = QInputDialog.getItem(self, title, question, [blank] + options, 0, False)
+        return options.index(text) if ok and text != blank else None
+
+    def _ask_text(self, title: str, question: str) -> str | None:
+        text, ok = QInputDialog.getText(self, title, question)
+        return text if ok else None
+
+    def upload(self, path: str) -> bool:
+        """A file becomes a NEW site, never confirmed, so it can't change one
+        that is already in use."""
+        try:
+            site = self._read_file(path)
+        except ValueError as e:
+            self._say(str(e), bad=True)
+            return False
+        if site is None:
+            self._say("Nothing was uploaded.")
+            return False
+        saved = self._keep(site, gps_site.site_path(self.folder or "", site.name), "")
+        if saved:
+            self._say(f"{len(site.pins)} pins from {os.path.basename(path)}. Is every corner in the right place on "
+                      "the map? If the whole shape is shifted, the map system is wrong: upload it again.")
+        return saved
+
+    def _read_file(self, path: str) -> gps_site.GpsSite | None:
+        """None: the person backed out of a question."""
+        b = boundary_files.read(path)
+        outline = b.outlines[0]
+        if len(b.outlines) > 1:
+            i = self._pick("Which shape?", "This file has more than one shape. Which is the fence?",
+                           [f"{n}. {o.name or 'no name'} ({len(o.points)} points)" for n, o in enumerate(b.outlines, 1)])
+            if i is None:
+                return None
+            outline = b.outlines[i]
+        system = b.system or self._ask_system()
+        if system is None:
+            return None
+        ways = boundary_files.methods(system, outline)
+        way = ways[0]
+        if len(ways) > 1:
+            i = self._pick("How to convert it", f"There are {len(ways)} ways to convert {boundary_files.system_name(system)} "
+                           "to GPS, and they differ by many metres.\nAsk the surveyor if you're not sure.",
+                           [f"{n}. {w}" for n, w in enumerate(ways, 1)])
+            if i is None:
+                return None
+            way = ways[i]
+        name = self._ask_text("New site", "What is the site called?")
+        if name is None:
+            return None
+        if self.folder and os.path.exists(gps_site.site_path(self.folder, name)):
+            raise ValueError("There is already a site with that name. Upload it again with another name.")
+        return boundary_files.to_site(b, outline, system, way, name.strip())
+
+    def _ask_system(self) -> str | None:
+        names = list(boundary_files.SYSTEMS)
+        i = self._pick("Which map system?", "The file doesn't say which map system its numbers are in.\n"
+                       "The wrong one puts the fence hundreds of metres out. If you don't know, press\n"
+                       "Cancel and ask whoever made the file.", names)
+        if i is None:
+            return None
+        if boundary_files.SYSTEMS[names[i]]:
+            return boundary_files.SYSTEMS[names[i]]
+        if "UTM" in names[i]:
+            zone = self._ask_text("UTM zone", "Which UTM zone? The number, then N or S for the half of the world, "
+                                              "for example 36S")
+            return None if zone is None else boundary_files.utm("Arc" in names[i], zone)
+        code = self._ask_text("EPSG number", "Its EPSG number, for example 32736")
+        if code is None:
+            return None
+        if not code.strip().isdigit():
+            raise ValueError("An EPSG number is only digits, for example 32736.")
+        return f"EPSG:{int(code)}"
+
     # ---------- changing pins ----------
 
     def add_pin(self) -> None:
@@ -368,16 +490,24 @@ class SitePage(QWidget):
         new.set_gap(metres)
         self._keep(new, self.path, "", select=self.table.currentRow())
 
+    def _battery_changed(self, minutes: float) -> None:
+        if self._filling or self.site is None:
+            return
+        new = self._copy()
+        new.set_battery(minutes)
+        self._keep(new, self.path, "", select=self.table.currentRow())
+
     def confirm(self) -> None:
         """Two presses: the first shows the whole fence, the second agrees to
         it, so nobody confirms a shape that was off the screen."""
-        if self.site is None or self.shape.problem:
+        if self.site is None or self.stops:
             return
         if not self._sure:
             self._sure = True
             self.map.fit()
             self.b_confirm.setText("YES, THIS IS THE FENCE")
-            self._say("Look at the whole shape on the map. Is every corner in the right place?")
+            self._say("Look at the whole shape on the map. Is every corner in the right place?\n\n"
+                      + gps_site.HEIGHT_WARNING)
             return
         new = self._copy()
         new.confirm()
@@ -428,28 +558,36 @@ class SitePage(QWidget):
         self.table.clearSelection()
         self.table.setCurrentCell(select, 0) if 0 <= select < len(pins) else self.table.setCurrentCell(-1, -1)
         self.gap.setValue(self.site.gap_m if self.site else gps_site.GAP_M)
+        self.battery.setValue(self.site.battery_min if self.site else gps_site.BATTERY_MIN)
         self._filling = False
         self._show_facts()
         self._show_map(fit)
         where = "not saved (demo)" if not self.folder else "saved on this computer only"
+        flown = f'TO FLY IT: kestrel.py --site "{self.site.name}"' if self.site and self.site.confirmed \
+            else "CAN'T BE FLOWN UNTIL CONFIRMED"
         state = "CONFIRMED" if self.site and self.site.confirmed else "NOT CONFIRMED"
         self.status.setText(f"{len(pins)} PIN{'' if len(pins) == 1 else 'S'}  \u00b7  {where.upper()}  \u00b7  "
-                            f"{state}  \u00b7  CAN'T BE FLOWN YET" if self.site else "NO SITE YET")
+                            f"{state}  \u00b7  {flown}" if self.site else "NO SITE YET")
         self._show_buttons()
 
     def _show_facts(self) -> None:
         s = self.shape
+        self.stops, warns = gps_site.check(self.site, drone=self.home) if self.site else ([], [])
+        # The height warning comes with CONFIRM, when it will be read.
+        self.warnings.setText("\n".join(f"\u2022 {w}" for w in warns if w != gps_site.HEIGHT_WARNING))
+        self.warnings.setVisible(bool(self.warnings.text()))
         lines = []
-        if s.length_m:
+        # With a misplaced pin the length is thousands of km: leave it out.
+        if s.length_m and (s.problem or not self.stops):
             lines.append(f"Fence {distance_text(s.length_m)}" + (f"   \u00b7   Area {area_text(s.area_m2)}"
                                                                  if s.area_m2 else ""))
-        if s.routes and not s.problem:
+        if self.stops:
+            lines += self.stops
+        elif s.routes:
             lines.append(f"One patrol: about {time_text(s.patrol_s)} ({distance_text(s.route_m)} at "
                          f"{gps_site.SPEED_MPS:g} m/s, stopping to look round at each corner)")
-        elif self.site and s.problem:
-            lines.append(s.problem)
         self.facts.setText("\n".join(lines))
-        crossed = self.site is not None and len(self.site.pins) >= 3 and s.problem
+        crossed = self.site is not None and len(self.site.pins) >= 2 and self.stops and "at least 3" not in self.stops[0]
         self.facts.setStyleSheet(f"color: {COLOURS['alert'] if crossed else COLOURS['text']};")
 
     def _selected(self) -> None:
@@ -463,6 +601,6 @@ class SitePage(QWidget):
         self.b_down.setEnabled(0 <= row < last)
         self.b_delete.setEnabled(row >= 0)
         done = self.site is not None and self.site.confirmed
-        self.b_confirm.setEnabled(self.site is not None and not self.shape.problem and not done)
+        self.b_confirm.setEnabled(self.site is not None and not self.stops and not done)
         self.b_confirm.setText("FENCE CONFIRMED" if done else
                                "YES, THIS IS THE FENCE" if self._sure else "CONFIRM THIS FENCE")

@@ -154,14 +154,16 @@ class SiteMap(QGraphicsView):
 
     # ---------- site ----------
 
-    def set_site(self, perimeter, zones) -> None:
+    def set_site(self, perimeter, zones, fence=()) -> None:
+        """fence: the real boundary of a GPS site; the perimeter is then only
+        the route inside it. Without one, the perimeter is both."""
         sc = self.scene()
         sc.clear()
         self._pins.clear()
         self.zone_items.clear()
         self._grid.clear()
         self._past.clear()
-        all_pts = list(perimeter) + [p for z in zones for p in z.points]
+        all_pts = list(perimeter) + list(fence) + [p for z in zones for p in z.points]
         x, y, w, h = geo.bounds(all_pts, margin=15)
         self._site_rect = QRectF(x, y, w, h)
         span = max(w, h)
@@ -192,9 +194,13 @@ class SiteMap(QGraphicsView):
 
         if len(perimeter) >= 3:
             sc.addPolygon(_poly(perimeter), _pen(CASING, 5), QBrush(Qt.NoBrush)).setZValue(5)
-            fence = sc.addPolygon(_poly(perimeter), _pen(COLOURS["text"], 1.8, Qt.DashLine), QBrush(Qt.NoBrush))
-            fence.setZValue(6)
-            self.perimeter_item = fence
+            line = sc.addPolygon(_poly(perimeter), _pen(COLOURS["text"], 1.8, Qt.DashLine), QBrush(Qt.NoBrush))
+            line.setZValue(6)
+            self.perimeter_item = line
+
+        if len(fence) >= 3:
+            sc.addPolygon(_poly(fence), _pen(CASING, 5), QBrush(Qt.NoBrush)).setZValue(5)
+            sc.addPolygon(_poly(fence), _pen(COLOURS["text"], 1.8), QBrush(Qt.NoBrush)).setZValue(6)
 
         home = _Mark("home")
         sc.addItem(home)

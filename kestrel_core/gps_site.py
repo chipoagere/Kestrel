@@ -2,7 +2,7 @@
 A site's fence as GPS pins: reading a location somebody typed or pasted, and
 keeping the pins in a private file on this computer.
 
-Nothing here flies anything, and nothing flies these pins yet. A site is
+Nothing here flies anything; gps_flight.py gets a site ready to fly. A site is
 "confirmed" only after somebody has looked at the finished shape on the map,
 and any change to the shape takes that away again.
 
@@ -25,6 +25,14 @@ from . import geometry, gps_maths
 DIRNAME = "sites"       # kept out of git by .gitignore: a mine's boundary is private
 GAP_M = 15.0            # how far inside the fence the drone flies, unless changed
 GAP_RANGE_M = (5.0, 100.0)
+BATTERY_MIN = 20.0      # minutes of flying on one battery, unless changed
+BATTERY_RANGE_MIN = (3.0, 240.0)
+RESERVE_PCT = 30.0      # Kestrel's usual "go home" battery level
+SAME_SITE_M = 50_000    # pins further apart than this can't be one site
+MAX_PINS = 100          # the drone looks round at every corner, and the autopilot's memory is small
+HEIGHT_WARNING = ("Height is measured from the take-off point, not from the ground below. Over a pit the drone "
+                  "is higher than it says; over a rock dump it is lower, and could hit it. Set a patrol height "
+                  "that clears the highest ground, dump, mast and cable on the site.")
 SPEED_MPS = 5.0         # for the time estimate only: on the slow side, so it isn't hopeful
 EXAMPLES = "Try -20.1234, 30.5678 or 20\u00b07'24\"S 30\u00b034'4\"E, or a full Google Maps link."
 
@@ -197,6 +205,8 @@ class GpsSite:
     pins: list[Pin] = field(default_factory=list)
     gap_m: float = GAP_M
     confirmed: bool = False
+    battery_min: float = BATTERY_MIN
+    source: str = ""        # where imported pins came from, and how exact that is
 
     def add(self, loc: Location, name: str = "") -> Pin:
         for i, p in enumerate(self.pins):
@@ -225,10 +235,16 @@ class GpsSite:
         if metres != self.gap_m:
             self.gap_m, self.confirmed = float(metres), False
 
+    def set_battery(self, minutes: float) -> None:
+        low, high = BATTERY_RANGE_MIN
+        if not low <= minutes <= high:
+            raise ValueError(f"Battery time must be between {low:g} and {high:g} minutes.")
+        self.battery_min = float(minutes)       # not part of the shape: stays confirmed
+
     def confirm(self) -> None:
-        problem = measure(self).problem
-        if problem:
-            raise ValueError(problem)
+        stops, _ = check(self)
+        if stops:
+            raise ValueError(stops[0])
         self.confirmed = True
 
     def move(self, index: int, by: int) -> int:
@@ -275,11 +291,113 @@ def measure(site: GpsSite, scan_dps: float = 30.0) -> Shape:
         shape.problem = (f"Part of the site is too narrow to fly through with a {site.gap_m:g} m gap each side, so the "
                          f"flight path is in {len(loops)} pieces. Make each piece its own site, or make the gap smaller.")
     shape.route_m = sum(map(gps_maths.loop_length, loops))
-    # At every corner the drone stops and turns all the way round, in four
-    # quarter turns with a short pause after each (see mission.py).
-    corners = sum(map(len, loops))
-    shape.patrol_s = shape.route_m / SPEED_MPS + corners * 4 * (90 / scan_dps + 0.5)
+    shape.patrol_s = sum(patrol_seconds(loop, scan_dps) for loop in loops)
     return shape
+
+
+def patrol_seconds(route, scan_dps: float) -> float:
+    """One lap. At every corner the drone stops and turns all the way round,
+    in four quarter turns with a short pause after each (see mission.py)."""
+    return gps_maths.loop_length(route) / SPEED_MPS + len(route) * 4 * (90 / scan_dps + 0.5)
+
+
+def clear_of_fence(gap: float) -> float:
+    """How close to the fence a target may be. A little less than the gap,
+    because a hovering drone drifts a metre or two."""
+    return gap - min(3.0, 0.2 * gap)
+
+
+# ---------- the checks ----------
+
+def check(site: GpsSite, reserve_pct: float = RESERVE_PCT, scan_dps: float = 30.0,
+          drone: tuple[float, float] | None = None) -> tuple[list[str], list[str]]:
+    """(things that must be fixed first, things to know about).
+    drone: its last known take-off point, if there is one."""
+    stops, warns = _misplaced(site.pins)
+    if len(site.pins) > MAX_PINS:
+        stops.append(f"There are {len(site.pins)} pins; the most is {MAX_PINS}. Leave out pins on straight stretches.")
+    if not stops:                       # a misplaced pin spoils every other answer
+        shape = measure(site, scan_dps)
+        if shape.problem:
+            stops.append(shape.problem)
+        elif shape.patrol_s > site.battery_min * 60 * (1 - reserve_pct / 100):
+            warns.append(too_long(shape.patrol_s, site.battery_min, reserve_pct))
+        warns += _lone_pin(site.pins)
+        if drone and site.pins:
+            away = _apart(Pin(*drone), site.pins[0])
+            if away > SAME_SITE_M:
+                meant = _meant(site.pins[0], Pin(*drone))
+                warns.append(f"This fence is {away / 1000:,.0f} km from the drone's last known take-off point. "
+                             + (f"The pins look {meant[0]}. Check them." if meant else "Check it's the right site."))
+    if site.gap_m < 10:
+        warns.append(f"A {site.gap_m:g} m safety gap is small: phone GPS alone can be several metres out.")
+    if site.source:
+        warns.append(site.source)
+    warns.append(HEIGHT_WARNING)
+    return stops, warns
+
+
+def too_long(lap_s: float, battery_min: float, reserve_pct: float) -> str:
+    usable = battery_min * (1 - reserve_pct / 100)
+    sectors = math.ceil(lap_s / 60 / usable)
+    return (f"One patrol takes about {lap_s / 60:.0f} min, more than one battery can do ({battery_min:g} min, keeping "
+            f"{reserve_pct:g}% to get home). Split the site into about {max(2, sectors)} sectors, each its own site.")
+
+
+def _apart(a: Pin, b: Pin) -> float:
+    """Rough metres between two places anywhere on Earth (the Earth as a ball)."""
+    la, lb = math.radians(a.lat), math.radians(b.lat)
+    h = math.sin((la - lb) / 2) ** 2 + math.cos(la) * math.cos(lb) * math.sin(math.radians(a.lon - b.lon) / 2) ** 2
+    return 2 * 6371000 * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _meant(pin: Pin, near: Pin) -> tuple[str, Pin] | None:
+    """If a common slip explains why a pin is far from `near`: what the slip
+    was, and where the pin should have been."""
+    slips = [("like a minus sign is missing or extra", -pin.lat, pin.lon),
+             ("like a minus sign is missing or extra", pin.lat, -pin.lon),
+             ("like a minus sign is missing or extra", -pin.lat, -pin.lon)]
+    slips += [("swapped (latitude goes first)", a * pin.lon, b * pin.lat) for a in (1, -1) for b in (1, -1)]
+    for what, lat, lon in slips:
+        if abs(lat) <= 90 and _apart(Pin(lat, lon), near) <= SAME_SITE_M:
+            return what, Pin(lat, lon)
+    return None
+
+
+def _misplaced(pins: list[Pin]) -> tuple[list[str], list[str]]:
+    """Pins that can't belong to the same site as the rest."""
+    if len(pins) < 2:
+        return [], []
+    # Trust the pin that has the most others around it.
+    near = [sum(_apart(p, q) <= SAME_SITE_M for q in pins) for p in pins]
+    main = pins[near.index(max(near))]
+    stops = []
+    for i, p in enumerate(pins):
+        away = _apart(p, main)
+        if away <= SAME_SITE_M:
+            continue
+        label = f"Pin {i + 1}" + (f" ({p.name})" if p.name else "")
+        meant = _meant(p, main)
+        if meant:
+            stops.append(f"{label} looks {meant[0]}: {p.lat:.6f}, {p.lon:.6f} is {away / 1000:,.0f} km from the others. "
+                         f"Did you mean {meant[1].lat:.6f}, {meant[1].lon:.6f}?")
+        else:
+            stops.append(f"{label} is {away / 1000:,.0f} km from the others. Check its numbers.")
+    return stops, []
+
+
+def _lone_pin(pins: list[Pin]) -> list[str]:
+    """A pin much further from its nearest neighbour than the others are."""
+    if len(pins) < 3:
+        return []
+    nearest = [min(_apart(p, q) for q in pins if q is not p) for p in pins]
+    found = []
+    for i, d in enumerate(nearest):
+        rest = sorted(nearest[:i] + nearest[i + 1:])
+        if d > 1000 and d > 10 * rest[len(rest) // 2]:
+            found.append(f"Pin {i + 1} is {d / 1000:.1f} km from its nearest neighbour, much further than the others. "
+                         "Is it right?")
+    return found
 
 
 # ---------- saving: one private file per site ----------
@@ -304,7 +422,7 @@ def saved_sites(folder: str) -> list[str]:
 def save(site: GpsSite, path: str) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     data = {"name": site.name, "map_system": "WGS84", "confirmed": site.confirmed,
-            "safety_gap_m": site.gap_m,
+            "safety_gap_m": site.gap_m, "battery_min": site.battery_min, "source": site.source,
             "pins": [{"name": p.name, "lat": round(p.lat, 7), "lon": round(p.lon, 7)} for p in site.pins]}
     tmp = path + ".tmp"
     # 0o600: only this computer user can read it.
@@ -330,6 +448,10 @@ def load(path: str) -> GpsSite:
         gap = float(data.get("safety_gap_m", GAP_M))
         if not GAP_RANGE_M[0] <= gap <= GAP_RANGE_M[1]:
             raise ValueError("its safety gap isn't a usable number")
-        return GpsSite(str(data["name"]), pins, gap, data.get("confirmed") is True)
+        battery = float(data.get("battery_min", BATTERY_MIN))
+        if not BATTERY_RANGE_MIN[0] <= battery <= BATTERY_RANGE_MIN[1]:
+            raise ValueError("its battery time isn't a usable number")
+        return GpsSite(str(data["name"]), pins, gap, data.get("confirmed") is True, battery,
+                       str(data.get("source") or ""))
     except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError) as e:
         raise ValueError(f"Could not read {os.path.basename(path)}: {e}") from None

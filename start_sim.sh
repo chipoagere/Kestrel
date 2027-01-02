@@ -5,11 +5,19 @@
 #   ./start_sim.sh          animated people (falls back to still ones)
 #   ./start_sim.sh linger   one person who stays by the fence, and a runner
 #   ./start_sim.sh still    the old still figures
+#   ./start_sim.sh site "My site"   fly a GPS site, starting inside its fence
 set -e
 PEOPLE=${1:-animated}
-case $PEOPLE in animated|linger|still) ;; *) echo "usage: $0 [animated|linger|still]"; exit 2 ;; esac
+case $PEOPLE in animated|linger|still|site) ;; *) echo "usage: $0 [animated|linger|still|site NAME]"; exit 2 ;; esac
 cd ~/kestrel
-if [ "$PEOPLE" != still ] && ! python3 sim/people.py download; then
+START=""
+FLY="--config sim/kestrel_sim.yaml"
+if [ "$PEOPLE" = site ]; then
+  # The test people stand around the usual take-off point, so leave them out.
+  START="--custom-location=$(source ~/kestrel-ai/bin/activate && python sim/fly_site.py "$2" --where)"
+  FLY="$FLY $(printf -- '--site %q' "$2")"
+fi
+if [ "$PEOPLE" != still ] && [ "$PEOPLE" != site ] && ! python3 sim/people.py download; then
   echo "Using the still figures instead."
   PEOPLE=still
 fi
@@ -50,7 +58,7 @@ echo "Cameras on."
 
 echo "Starting ArduPilot..."
 tmux new-window -t "$SESSION:" -n sitl \
-  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console --out=tcpin:0.0.0.0:5770; bash"
+  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON $START --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console --out=tcpin:0.0.0.0:5770; bash"
 
 # --out=tcpin:0.0.0.0:5770 is for Kestrel Control (Ubuntu app or Windows .exe).
 # SITL's own ports accept one client per run; MAVProxy's accepts reconnects.
@@ -70,7 +78,9 @@ echo "ArduPilot is up. Giving it time to get a GPS lock..."
 sleep 20
 
 echo "Adding test people..."
-if [ "$PEOPLE" != still ]; then
+if [ "$PEOPLE" = site ]; then
+  echo "(none for a GPS site)"
+elif [ "$PEOPLE" != still ]; then
   WHO=all
   if [ "$PEOPLE" = linger ]; then WHO="linger run"; fi
   # Everyone, repeating for a long while. Ones with missing files are skipped.
@@ -82,7 +92,7 @@ fi
 
 echo "Starting Kestrel..."
 tmux new-window -t "$SESSION:" -n kestrel \
-  "cd ~/kestrel && source ~/kestrel-ai/bin/activate && python kestrel.py --config sim/kestrel_sim.yaml; bash"
+  "cd ~/kestrel && source ~/kestrel-ai/bin/activate && python kestrel.py $FLY; bash"
 
 # A spare tab for commands like: python3 sim/people.py play run
 tmux new-window -t "$SESSION:" -n shell "cd ~/kestrel; bash"

@@ -4,7 +4,8 @@ Looks at what a person is doing over time and tells a guard in one sentence.
 It runs beside the old scoring while it's being tested. It writes only to
 `behaviour/`. A human decides what happens next.
 
-**Built so far:** staying near the fence, and running. Next: digging,
+**Built so far:** staying near the fence, running, and crossing
+the fence. Next: digging,
 climbing, person down. Those need a pose model.
 
 ## Try it
@@ -49,6 +50,17 @@ Someone is *running* when every 2 seconds of their movement is at least
 `speed_mps` (3 m/s), for at least `lasts_s` (3 s). That's 2 points, +1 if they
 are heading mostly towards a fence, with the same +1s as above. At a
 `shift_changes` time it's normal, except in a restricted zone.
+
+## Crossing the fence
+
+Someone *crossed the fence* when they were clearly on one side and, within
+`within_s` (60 s), clearly on the other. "Clearly" means further from the line
+than `clear_m` (2 m; at least 4 m for a fence made of GPS pins, which can be a few
+metres out) plus how vague their position is. So walking beside it, or wobbling
+over the line, doesn't count. That's 3 points, with the same +1s as above.
+
+When flying a [GPS site](KESTREL_CONTROL.md#the-site-page-the-fence-as-gps-pins),
+its pins are the fence for these rules; nothing needs setting.
 
 ## Hover and watch
 

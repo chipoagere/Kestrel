@@ -160,10 +160,10 @@ class Assessor:
         if speed is not None and speed >= self.rules["running_speed_mps"]:
             apply("running", f"moving fast (~{speed:.1f} m/s)")
 
-        closer = h.fence_approach(self.cfg.perimeter, self.rules["approach_window_s"])
+        closer = h.fence_approach(self.cfg.fence or self.cfg.perimeter, self.rules["approach_window_s"])
         if closer is not None and closer >= self.rules["approach_min_m"]:
             apply("approaching_fence",
-                  f"outside the perimeter and {closer:.1f} m closer to the fence in "
+                  f"outside the {'fence' if self.cfg.fence else 'perimeter'} and {closer:.1f} m closer to the fence in "
                   f"{self.rules['approach_window_s']:g} s")
 
         t = self.rules["thresholds"]

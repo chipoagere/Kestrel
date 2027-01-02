@@ -103,9 +103,76 @@ or if a narrow part would cut the flight path in pieces.
 The satellite pictures come from the map provider, which can tell which area
 you look at. The pins themselves are never sent. **DARK** asks for no pictures.
 
-**These pins can't be flown yet.** The remaining checks come first.
-Until then the perimeter is still set in metres from take-off, in
-`python kestrel.py`'s setup questions or the config file.
+### What is checked
+
+These must be fixed before a fence can be confirmed:
+
+- fewer than 3 pins, or more than 100
+- lines that cross
+- a pin with latitude and longitude swapped, or a missing minus sign (it says
+  what you probably meant)
+- a pin more than 50 km from the others
+- no room for the safety gap, or a neck too narrow to fly through
+
+These are warnings:
+
+- a pin much further from its neighbours than the rest
+- a patrol too long for one battery, with how many sectors to split it into.
+  Set **How long one battery flies** to your drone's real time; 20 minutes is
+  only a starting value
+- a fence far from the drone's last known take-off point
+- a safety gap under 10 m, because phone GPS can be several metres out
+
+**Heights are measured from take-off, not from the ground below.** Over a pit
+the drone is higher than it says; over a rock dump it is lower and could hit it.
+Set a patrol height that clears everything on the site.
+
+### Uploading a file
+
+**UPLOAD FILE** reads KML, GPX, GeoJSON and CSV, and always makes a new site that
+needs confirming. A CSV needs a first row naming its columns: `latitude` and
+`longitude`, or `easting` and `northing`, and optionally `name`. For a KMZ, unzip
+it and upload the KML inside.
+
+- KML, GPX and GeoJSON are WGS84 (the system phones use) by their own rules, and
+  are read that way unless the file says otherwise or the numbers can't be degrees.
+- Otherwise it asks which map system the numbers are in: WGS84, UTM, Arc 1950, or
+  any other by its EPSG number. If you don't know, cancel and ask the surveyor.
+- Some old systems have several official conversions that differ by many metres.
+  It lists each with its accuracy and asks. The safety gap is made bigger than
+  that error.
+- More than 100 points are thinned, moving the line by 1 m at most.
+
+Always compare the corners with the satellite picture. If the whole shape is
+shifted, the map system was wrong.
+
+### Flying it
+
+```bash
+python kestrel.py --site "My site"     # or pick it in the setup questions
+```
+
+Kestrel checks the site again, with the drone's real position, and refuses to
+fly if it isn't confirmed, if the drone is outside the fence or too close to it,
+or if the furthest corner is too far to get home from on the battery reserve.
+
+- **The fence is a hard limit.** Every move, and the straight line to it, must
+  stay inside by the gap (less up to 3 m for drift). If the drone is pushed to
+  half the gap, it goes home.
+- **Going home** is straight if that's clear. If it would cross the fence, Kestrel
+  flies round first, then hands over to the autopilot. If the battery falls to
+  half the reserve, or the position is lost, it goes straight home.
+- **The autopilot gets the same fence** as a backup, and Kestrel won't fly
+  without it. This replaces any fence stored on the drone. Its fence settings
+  are put back after landing; the corners stay stored but switched off.
+- The same pins are the fence for [staying near and crossing](BEHAVIOUR.md).
+- Zones and gates in the settings file are in metres from an old take-off point,
+  so they are left out of a GPS flight, and it says so.
+
+Known limit: if Kestrel itself stops working in flight, the autopilot flies home
+in a straight line, which on an L- or U-shaped site can cross the outside.
+
+To try it without a drone: [SIM_TEST.md](SIM_TEST.md#5-fly-a-gps-site).
 
 ## Alerts from the behaviour reader
 
@@ -270,7 +337,7 @@ Build on a Windows PC; PyInstaller can't cross-build from Linux.
    ```powershell
    py -m venv venv
    venv\Scripts\activate
-   pip install PySide6 pymavlink pyyaml numpy pyinstaller
+   pip install PySide6 pymavlink pyyaml numpy pyproj pyinstaller
    ```
    (No ultralytics or OpenCV: the app doesn't use them.)
 3. Make an icon from `control/assets/kestrel_icon.png` (the Quorin mark):
@@ -282,7 +349,7 @@ Build on a Windows PC; PyInstaller can't cross-build from Linux.
 4. Build:
    ```powershell
    pyinstaller --noconsole --onefile --name KestrelControl --icon kestrel.ico `
-     --add-data "control/assets;control/assets" kestrel_control.py
+     --collect-data pyproj --add-data "control/assets;control/assets" kestrel_control.py
    ```
 5. You'll get `dist\KestrelControl.exe`. Put `config.yaml` next to it (and
    `intrusions.log` / `snapshots\` if you're reviewing copied evidence): the

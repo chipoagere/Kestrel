@@ -5,7 +5,7 @@ It says what was seen, never what somebody is or why they might be there.
 """
 from __future__ import annotations
 
-from .recognise import RUNNING, Behaviour
+from .recognise import CROSSING, RUNNING, Behaviour
 from .score import Score
 
 
@@ -17,7 +17,10 @@ def duration(seconds: float) -> str:
 
 
 def sentence(b: Behaviour, s: Score, settings: dict) -> str:
-    what = _running(b) if b.name == RUNNING else _near_fence(b, settings)
+    if b.name == CROSSING:
+        what = f"one person crossed the {b.place}, heading {b.heading}"
+    else:
+        what = _running(b) if b.name == RUNNING else _near_fence(b, settings)
     if s.restricted:
         what += f", inside the restricted zone '{s.restricted}'"
     what += ", during working hours" if s.working_hours else ", outside working hours"

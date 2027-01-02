@@ -22,7 +22,7 @@ import sys
 import time
 import traceback
 
-from kestrel_core import active_site
+from kestrel_core import active_site, gps_flight, gps_site
 from kestrel_core import config as config_mod
 from kestrel_core import wizard
 from kestrel_core.alerts import Alerts, delete_old_sightings, draw_box
@@ -113,6 +113,25 @@ def share_site(cfg, config_path: str, alerts) -> None:
         alerts.warn(f"could not share the perimeter with Kestrel Control: {e}")
 
 
+def put_fence_back(flight) -> None:
+    try:
+        flight.put_fence_settings_back()
+    except Exception as e:
+        print(f"Could not put the autopilot's fence settings back ({e}). "
+              "Set FENCE_ENABLE to 0 before flying somewhere else.")
+
+
+def find_sites() -> str:
+    """The folder Kestrel Control saves GPS sites in."""
+    here = os.path.abspath(gps_site.DIRNAME)
+    return here if os.path.isdir(here) else os.path.join(config_mod.REPO_DIR, gps_site.DIRNAME)
+
+
+def site_from(text: str) -> str:
+    """--site takes a file, or the name of a saved site."""
+    return text if os.path.exists(text) else gps_site.site_path(find_sites(), text)
+
+
 def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     alerts = Alerts()
     try:
@@ -126,6 +145,23 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
     except Exception as e:
         print(f"Could not connect to the drone: {e}")
         return 1
+    frame = None
+    if cfg.site_file:
+        # A GPS site: work out its fence and route from where the drone is
+        # now, and give the autopilot the same fence as a backup.
+        try:
+            site = gps_site.load(cfg.site_file)
+            print("Waiting for a steady GPS position...")
+            cfg, frame, notes = gps_flight.prepare(cfg, site, flight.wait_position())
+            for note in notes:
+                print(f"  NOTE: {note}")
+            flight.gate = SafetyGate(cfg)
+            flight.load_fence([(p.lat, p.lon) for p in site.pins])
+        except (gps_flight.SiteRefused, FlightError, ValueError, KeyboardInterrupt) as e:
+            print(f"Not flying: {e or 'cancelled'}")
+            put_fence_back(flight)
+            flight.close()
+            return 1
     share_site(cfg, config_path, alerts)
     track = Recorder(os.path.join(os.path.dirname(alerts.log_path), TRACK_DIR), warn=alerts.warn)
 
@@ -146,9 +182,13 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
 
     try:
         flight.arm()
+        if frame and not gps_flight.agrees(frame, flight.telemetry()):
+            flight.disarm()
+            raise FlightError("the drone's position shifted while it was getting ready; try again")
     except (FlightError, KeyboardInterrupt) as e:
         print(f"Not flying: {e or 'cancelled'}")
         perception.stop()
+        put_fence_back(flight)
         flight.close()
         return 1
 
@@ -181,6 +221,11 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
                 time.sleep(max(0.0, TICK_S - (time.monotonic() - started)))
             except KeyboardInterrupt:
                 if interrupted:
+                    # Kestrel may still be flying it home round a corner of
+                    # the fence. Hand over, or it would be left hovering.
+                    if flight.telemetry().mode not in ("RTL", "LAND"):
+                        flight.rtl()
+                        time.sleep(1)
                     alerts.warn("exiting; the autopilot continues its return home by itself")
                     break
                 interrupted = True
@@ -202,6 +247,7 @@ def fly(cfg, show_window: bool, config_path: str = "config.yaml") -> int:
         alerts.stop_clip()
         perception.stop()
         window.close()
+        put_fence_back(flight)
         flight.close()
     return 0
 
@@ -221,6 +267,8 @@ def main() -> int:
     parser.add_argument("--config", default="config.yaml", help="settings file (default: config.yaml)")
     parser.add_argument("--use-saved", action="store_true",
                         help="fly the saved settings without asking (they're still validated)")
+    parser.add_argument("--site", help="fly this GPS site (a name from Kestrel Control's SITE page, or a file) "
+                                       "instead of the perimeter in metres")
     parser.add_argument("--setup-only", action="store_true", help="run the settings wizard, don't fly")
     parser.add_argument("--no-window", action="store_true", help="don't show the video window")
     args = parser.parse_args()
@@ -228,14 +276,19 @@ def main() -> int:
     try:
         if args.use_saved:
             cfg = config_mod.load(args.config)
+            if args.site:
+                cfg.site_file = site_from(args.site)
             print(f"Using {args.config}:\n{wizard.summary(cfg)}")
         else:
-            cfg = wizard.setup(args.config)
+            cfg = wizard.setup(args.config, sites=find_sites())
+            if args.site:
+                cfg.site_file = site_from(args.site)
+                print(f"Fence: {cfg.site_file}")
     except (KeyboardInterrupt, EOFError):
         # Ctrl+C / Ctrl+D mid-question: leave the old file untouched.
         print("\nSetup cancelled; nothing was saved.")
         return 1
-    except (OSError, config_mod.ConfigError) as e:
+    except (OSError, ValueError) as e:       # ConfigError is a ValueError
         print(f"Can't use {args.config}: {e}")
         return 1
 

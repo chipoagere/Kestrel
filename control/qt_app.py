@@ -122,7 +122,7 @@ def format_behaviour(a: Alert) -> str:
             + format_reasons(a.reasons))
 
 
-SHORT_BEHAVIOUR = {"staying near the fence": "FENCE", "running": "RUN"}
+SHORT_BEHAVIOUR = {"staying near the fence": "FENCE", "running": "RUN", "crossing the fence": "CROSS"}
 
 
 class MainWindow(QMainWindow):
@@ -209,7 +209,7 @@ class MainWindow(QMainWindow):
         body.setSpacing(22)
         body.addLayout(self._map_column(), 3)
         body.addWidget(self._side_panel(), 1)
-        self.reports = ReportsView(perimeter=cfg.perimeter, zones=cfg.zones,
+        self.reports = ReportsView(perimeter=cfg.fence or cfg.perimeter, zones=cfg.zones,
                                    find_photo=lambda a: None if a.simulated else
                                    resolve_snapshot(a, self.log_dir, self.snapshot_dir),
                                    reviews=self.reviews, export_dir=self.log_dir, demo=demo)
@@ -235,7 +235,7 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(root)
         self.page_buttons["live"].setChecked(True)
 
-        self.map.set_site(cfg.perimeter, cfg.zones)
+        self.map.set_site(cfg.perimeter, cfg.zones, cfg.fence)
         cache_dir = cache_dir or default_cache_dir()
         self.tiles = TileLayer(self.map.scene(), self.settings.tiles, cache_dir, self)
         self.globe.set_imagery(self.settings.tiles, cache_dir)   # same tiles, same cache
@@ -325,12 +325,12 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(problem, 15000)
 
     def _apply_site(self, cfg: Config) -> None:
-        same = cfg.perimeter == self.cfg.perimeter and cfg.zones == self.cfg.zones
+        same = (cfg.perimeter, cfg.fence, cfg.zones) == (self.cfg.perimeter, self.cfg.fence, self.cfg.zones)
         self.cfg = cfg
         if same:
             return                            # keep the trail and the user's zoom
         self.tiles.detach()                   # set_site empties the scene they are in
-        self.map.set_site(cfg.perimeter, cfg.zones)
+        self.map.set_site(cfg.perimeter, cfg.zones, cfg.fence)
         for a in self.alerts.values():
             self.map.add_alert(a.key, a.level, a.north_east)
         item = self.list.currentItem()
@@ -338,7 +338,7 @@ class MainWindow(QMainWindow):
         self._show_past()
         self.tiles.request_refresh()
         self._show_site_on_globe()
-        self.reports.set_site(cfg.perimeter, cfg.zones)
+        self.reports.set_site(cfg.fence or cfg.perimeter, cfg.zones)
 
     def _sim_banner(self) -> QFrame:
         f = QFrame()
@@ -615,10 +615,10 @@ class MainWindow(QMainWindow):
     def _show_site_on_globe(self) -> None:
         if not self.home:
             return
-        pts = list(self.cfg.perimeter) + [p for z in self.cfg.zones for p in z.points]
+        pts = list(self.cfg.fence or self.cfg.perimeter) + [p for z in self.cfg.zones for p in z.points]
         _, _, w, h = geo.bounds(pts, margin=10)
         self.globe.set_site(self.home, "SIMULATED SITE" if self.demo else "SITE",
-                            self.cfg.perimeter, self.cfg.zones, span_m=max(w, h))
+                            self.cfg.fence or self.cfg.perimeter, self.cfg.zones, span_m=max(w, h))
 
     def _save_settings(self) -> None:
         if not self.settings_path:

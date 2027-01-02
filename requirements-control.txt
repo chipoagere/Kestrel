@@ -3,4 +3,6 @@
 # Still no opencv-python: the app never imports cv2.
 -r requirements.txt
 PySide6==6.12.1
+# Converts uploaded boundary files from other map systems (Arc 1950, UTM) to GPS.
+pyproj==3.8.0
 # numpy (for the globe) comes from apt in ~/kestrel-ai; on Windows: pip install numpy

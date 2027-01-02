@@ -7,6 +7,11 @@ active_site.yaml
 active_site.yaml.tmp
 # Fences as GPS pins: a mine's boundary is private.
 /sites/
+*.kml
+*.kmz
+*.gpx
+*.geojson
+/*.csv
 # Where the drone was, second by second.
 tracks/
 # Evidence produced at runtime.

@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from . import geometry
+from . import geometry, gps_maths, gps_site
 from .config import Config, MIN_INVESTIGATE_ALT_FLOOR_M
 
 MAX_ALTITUDE_M = 120.0
@@ -22,6 +22,10 @@ POSITION_DRIFT_TOLERANCE_M = 3.0
 class SafetyGate:
     def __init__(self, cfg: Config):
         self.cfg = cfg
+        # With a GPS fence the drone must stay inside the line, so the limits
+        # are measured inwards from it instead of outwards.
+        self.ways = gps_maths.Ways(cfg.fence, cfg.perimeter, gps_site.clear_of_fence(cfg.fence_gap_m)) \
+            if cfg.fence else None
 
     def check_target(self, north: float, east: float, alt: float, *,
                      investigating: bool, people=()) -> list[str]:
@@ -33,8 +37,12 @@ class SafetyGate:
         problems = []
         if not all(math.isfinite(v) for v in (north, east, alt)):
             return ["target is not a finite number"]
-        if not geometry.inside_with_margin((north, east), self.cfg.perimeter,
-                                           self.cfg.geofence_margin_m):
+        if self.ways:
+            if gps_maths.room((north, east), self.cfg.fence) < self.ways.clear - 1e-6:
+                problems.append(f"({north:.1f}, {east:.1f}) is outside the fence or less than "
+                                f"{self.ways.clear:g} m from it")
+        elif not geometry.inside_with_margin((north, east), self.cfg.perimeter,
+                                             self.cfg.geofence_margin_m):
             problems.append(f"({north:.1f}, {east:.1f}) is outside the geofence")
         floor = self.cfg.min_investigate_alt_m if investigating else MIN_INVESTIGATE_ALT_FLOOR_M
         if alt < floor - 1e-6:
@@ -48,7 +56,18 @@ class SafetyGate:
         return problems
 
     def position_ok(self, north: float, east: float) -> bool:
-        """Is the drone's actual position still inside the geofence?"""
+        """Is the drone's actual position still inside the geofence?
+        With a GPS fence: still at least half the safety gap from the line, so
+        it turns back while there's room to."""
+        if self.ways:
+            return gps_maths.room((north, east), self.cfg.fence) >= self.cfg.fence_gap_m / 2
         return geometry.inside_with_margin(
             (north, east), self.cfg.perimeter,
             self.cfg.geofence_margin_m + POSITION_DRIFT_TOLERANCE_M)
+
+    def check_path(self, start, end) -> list[str]:
+        """The straight line there, not just the far end: on an L-shaped site
+        it could cut across the outside."""
+        if self.ways and not self.ways.open(start, end):
+            return ["the straight line there goes too near the fence"]
+        return []

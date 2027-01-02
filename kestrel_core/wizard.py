@@ -12,6 +12,7 @@ import os
 import yaml
 
 from . import config as c
+from . import gps_site
 
 KIND_LABELS = {
     "work_area": "work area (authorised people expected)",
@@ -21,7 +22,9 @@ KIND_LABELS = {
 
 
 class Wizard:
-    def __init__(self, ask=input, out=print):
+    def __init__(self, ask=input, out=print, sites: str | None = None):
+        """sites: the folder of GPS sites made in Kestrel Control, if any."""
+        self.sites = sites
         self.ask = ask
         self.out = out
 
@@ -115,6 +118,31 @@ class Wizard:
             zones.append(self.zone({z.name for z in zones}))
         return zones
 
+    # ---------- GPS sites ----------
+
+    def site(self, current: str) -> str:
+        """Pick a fence made of GPS pins, or "" for metres from take-off.
+        Only asked if there is a saved site to pick."""
+        ready = {}
+        for path in gps_site.saved_sites(self.sites) if self.sites else []:
+            try:
+                site = gps_site.load(path)
+            except ValueError as e:
+                self.out(f"  ({e})")
+                continue
+            if site.confirmed:
+                ready[path] = f"GPS fence '{site.name}' ({len(site.pins)} pins)"
+            else:
+                self.out(f"  ('{site.name}' isn't confirmed yet: open SITE in Kestrel Control)")
+        if not ready:
+            return ""
+        options = {str(i + 1): text for i, text in enumerate(ready.values())}
+        options["m"] = "type distances in metres from take-off"
+        paths = list(ready)
+        default = str(paths.index(current) + 1) if current in paths else "m" if not current else "1"
+        picked = self.choice("Which perimeter?", options, default)
+        return "" if picked == "m" else paths[int(picked) - 1]
+
     # ---------- the full questionnaire ----------
 
     def collect(self, base: c.Config) -> c.Config:
@@ -126,31 +154,16 @@ class Wizard:
             self.out("\n--- Flight ---")
             cfg.patrol_altitude_m = self.number(
                 "patrol_altitude_m", "Patrol altitude", cfg.patrol_altitude_m)
-            self.out("Perimeter: points as (north, east) metres from take-off, in order around the edge.")
-            cfg.perimeter = self.points(
-                "perimeter", "Perimeter, e.g. 30,0; 40,25; 15,45; 0,0", cfg.perimeter)
-            cfg.geofence_margin_m = self.number(
-                "geofence_margin_m", "Geofence margin outside the perimeter", cfg.geofence_margin_m)
-            cfg.battery_return_pct = self.number(
-                "battery_return_pct", "Return home when battery reaches", cfg.battery_return_pct)
-            cfg.scan_speed_dps = self.number(
-                "scan_speed_dps", "Scan turn speed at waypoints", cfg.scan_speed_dps)
-
-            self.out("\n--- Investigating people ---")
-            cfg.standoff_m = self.number(
-                "standoff_m", "Standoff distance from people", cfg.standoff_m)
-            cfg.min_investigate_alt_m = self.number(
-                "min_investigate_alt_m", "Minimum altitude while investigating", cfg.min_investigate_alt_m)
-            cfg.observe_seconds = self.number(
-                "observe_seconds", "Seconds to record a suspicious person", cfg.observe_seconds)
-            cfg.lost_timeout_s = self.number(
-                "lost_timeout_s", "Give up if the person is out of view for (seconds)", cfg.lost_timeout_s)
-
-            self.out("\n--- Site ---")
-            cfg.working_hours = self.hours(
-                "working_hours", "Working hours (24h, e.g. 06:00-18:00; overnight like 22:00-06:00 is fine)",
-                cfg.working_hours)
-            cfg.zones = self.zones(cfg.zones)
+            cfg.site_file = self.site(cfg.site_file)
+            if not cfg.site_file:
+                self.out("Perimeter: points as (north, east) metres from take-off, in order around the edge.")
+                cfg.perimeter = self.points(
+                    "perimeter", "Perimeter, e.g. 30,0; 40,25; 15,45; 0,0", cfg.perimeter)
+                cfg.geofence_margin_m = self.number(
+                    "geofence_margin_m", "Geofence margin outside the perimeter", cfg.geofence_margin_m)
+            self._rest(cfg)
+            if not cfg.site_file:           # zones are in metres from take-off too
+                cfg.zones = self.zones(cfg.zones)
 
             problems = c.validate(cfg)
             if not problems:
@@ -159,6 +172,28 @@ class Wizard:
             for p in problems:
                 self.out(f"  - {p}")
             self.out("Let's go through them again (your answers are kept as defaults).")
+
+    def _rest(self, cfg: c.Config) -> None:
+        """The questions that are the same for both kinds of perimeter."""
+        cfg.battery_return_pct = self.number(
+            "battery_return_pct", "Return home when battery reaches", cfg.battery_return_pct)
+        cfg.scan_speed_dps = self.number(
+            "scan_speed_dps", "Scan turn speed at waypoints", cfg.scan_speed_dps)
+
+        self.out("\n--- Investigating people ---")
+        cfg.standoff_m = self.number(
+            "standoff_m", "Standoff distance from people", cfg.standoff_m)
+        cfg.min_investigate_alt_m = self.number(
+            "min_investigate_alt_m", "Minimum altitude while investigating", cfg.min_investigate_alt_m)
+        cfg.observe_seconds = self.number(
+            "observe_seconds", "Seconds to record a suspicious person", cfg.observe_seconds)
+        cfg.lost_timeout_s = self.number(
+            "lost_timeout_s", "Give up if the person is out of view for (seconds)", cfg.lost_timeout_s)
+
+        self.out("\n--- Site ---")
+        cfg.working_hours = self.hours(
+            "working_hours", "Working hours (24h, e.g. 06:00-18:00; overnight like 22:00-06:00 is fine)",
+            cfg.working_hours)
 
 
 # ---------- helpers ----------
@@ -190,8 +225,9 @@ def parse_points(text: str) -> list[tuple[float, float]]:
 def summary(cfg: c.Config) -> str:
     lines = [
         f"  Patrol altitude      {_fmt(cfg.patrol_altitude_m)} m",
-        f"  Perimeter            {format_points(cfg.perimeter)}",
-        f"  Geofence margin      {_fmt(cfg.geofence_margin_m)} m",
+        *([f"  GPS fence            {cfg.site_file}"] if cfg.site_file else
+          [f"  Perimeter            {format_points(cfg.perimeter)}",
+           f"  Geofence margin      {_fmt(cfg.geofence_margin_m)} m"]),
         f"  Battery return at    {_fmt(cfg.battery_return_pct)} %",
         f"  Scan speed           {_fmt(cfg.scan_speed_dps)} deg/s",
         f"  Standoff distance    {_fmt(cfg.standoff_m)} m",
@@ -205,9 +241,9 @@ def summary(cfg: c.Config) -> str:
     return "\n".join(lines)
 
 
-def setup(path: str, ask=input, out=print) -> c.Config:
+def setup(path: str, ask=input, out=print, sites: str | None = None) -> c.Config:
     """Return a valid config, asking the user as needed, and save it."""
-    w = Wizard(ask, out)
+    w = Wizard(ask, out, sites)
     base = c.Config()
     if os.path.exists(path):
         try:

@@ -198,3 +198,21 @@ this sequence:
   a watch point or waypoint within 15 m of anyone it currently sees. It can't
   avoid someone it hasn't detected yet, and the patrol route itself may pass
   over workers.
+
+## 5. Fly a GPS site
+
+Make and confirm a site on Kestrel Control's SITE page first.
+
+```bash
+source ~/kestrel-ai/bin/activate
+python sim/fly_site.py "My site"            # one lap, then home
+python sim/fly_site.py "My site" --stop-at 3   # turn back after 3 corners
+./start_sim.sh site "My site"               # the full simulator, with the camera
+```
+
+`fly_site.py` is quick and needs no Gazebo. It starts the drone inside the site,
+runs Kestrel's real flying code, and records where the simulator says the drone
+truly is. At the end it prints `STAYED INSIDE` or `WENT OUTSIDE` and the closest it
+came to the fence, and draws a map of the flight. It can run beside a normal
+simulation. Use a small site: a big one takes as long as its patrol, divided by
+`--speedup`. Its battery is made to match the site's battery time.

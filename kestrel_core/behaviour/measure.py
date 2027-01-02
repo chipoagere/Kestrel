@@ -8,6 +8,7 @@ import math
 from dataclasses import dataclass
 from statistics import median
 
+from .. import geometry
 from .tracks import Point
 
 GPS_ERROR_M = 1.0                   # the drone's own position wobbles about this much
@@ -112,6 +113,40 @@ def unreadable_s(points: list[Point], fences, r: dict) -> float:
             break                               # a clear sighting: we could tell
         newer = p.t
     return total
+
+
+@dataclass
+class Crossing:
+    took_s: float
+    start: tuple[float, float]
+    end: tuple[float, float]
+    error_m: float
+    detector: float
+
+
+def crossing(points: list[Point], line, r: dict) -> Crossing | None:
+    """Has the person just gone from one side of this fence to the other?
+
+    Both spots must be clearly off the line, by more than clear_m plus how
+    vague the position is, so somebody walking beside it never counts."""
+    def clear(p: Point) -> bool:
+        return p.north is not None and on_fence((p.north, p.east), line)[0] > r["clear_m"] + p.error_m
+
+    now = points[-1]
+    if not clear(now):
+        return None
+    for p in reversed(points[:-1]):
+        if now.t - p.t > r["within_s"]:
+            return None
+        if clear(p):
+            # An odd number of crossings ends on the other side; an even one doesn't.
+            times = sum(geometry.segments_intersect((p.north, p.east), (now.north, now.east), tuple(a), tuple(b))
+                        for a, b in zip(line, line[1:]))
+            if times % 2:
+                return Crossing(now.t - p.t, (p.north, p.east), (now.north, now.east),
+                                max(p.error_m, now.error_m), median((p.detector, now.detector)))
+            return None             # they were already on this side
+    return None
 
 
 SPEED_WINDOW_S = 2.0        # speed is judged over this long; less is mostly noise

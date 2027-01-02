@@ -142,7 +142,11 @@ def default_behaviour() -> dict:
             "max_error_m": 4.0,     # vaguer than this: speed can't be told
             "fence_within_m": 30.0,  # "towards the fence" only counts this close
         },
-        "points": {"first": 1, "long": 2, "very_long": 3,
+        "crossing": {
+            "clear_m": 2.0,         # this far past the line on both sides, or it doesn't count
+            "within_s": 60.0,       # from clearly one side to clearly the other
+        },
+        "points": {"first": 1, "long": 2, "very_long": 3, "crossing": 3,
                    "running": 2, "towards_fence": 1,
                    "outside_working_hours": 1, "restricted_zone": 1},
         "levels": {"watch": 2, "check": 3, "alert": 4},
@@ -188,6 +192,14 @@ class Config:
     # camera never sees people under the drone.
     gimbal_pitch_deg: float = -45.0
     connection: str = "tcp:127.0.0.1:5762"
+    # A site made of GPS pins (sites/*.yaml). If set, it is flown instead of
+    # `perimeter`. See gps_flight.py.
+    site_file: str = ""
+    # Worked out from that site at take-off, in metres; don't set by hand.
+    # With a fence, `perimeter` is only the route, and the drone must stay
+    # inside the fence. Without one, `perimeter` is both, as it always was.
+    fence: list[tuple[float, float]] = field(default_factory=list)
+    fence_gap_m: float = 0.0
     camera: dict = field(default_factory=default_camera)
     detection: dict = field(default_factory=default_detection)
     assessment: dict = field(default_factory=default_assessment)
@@ -363,6 +375,7 @@ def _check_behaviour(b: dict) -> list[str]:
             ("near_fence", "very_long_s", 10, 3600), ("near_fence", "max_gap_s", 1, 5),
             ("near_fence", "lost_s", 5, 300), ("near_fence", "leave_s", 1, 60),
             ("running", "speed_mps", 2, 10), ("running", "lasts_s", 2, 60),
+            ("crossing", "clear_m", 0.5, 20), ("crossing", "within_s", 5, 600),
             ("running", "max_error_m", 0.5, 20), ("running", "fence_within_m", 1, 200),
             *(("points", k, 0, 10) for k in default_behaviour()["points"]),
             *(("levels", k, 1, 30) for k in default_behaviour()["levels"])):
@@ -389,8 +402,17 @@ def validate(cfg: Config) -> list[str]:
     if not perimeter_problems and not check_number("geofence_margin_m", cfg.geofence_margin_m):
         # Take-off happens at home (0, 0). If home were outside the geofence,
         # the drone would break its own fence the moment it left the ground.
-        if not geometry.inside_with_margin((0.0, 0.0), cfg.perimeter, cfg.geofence_margin_m):
+        if not cfg.fence and not geometry.inside_with_margin((0.0, 0.0), cfg.perimeter, cfg.geofence_margin_m):
             problems.append("home (0, 0) must be inside the perimeter or within the geofence margin")
+
+    if cfg.fence:
+        fence_problems = check_polygon("fence", cfg.fence) + _check_range("fence_gap_m", cfg.fence_gap_m, 5, 100)
+        problems += fence_problems
+        if not fence_problems and not perimeter_problems and not all(
+                geometry.point_in_polygon(p, cfg.fence) for p in cfg.perimeter):
+            problems.append("the route must be inside the fence")
+    if not isinstance(cfg.site_file, str):
+        problems.append("site_file must be a file name")
 
     problems += check_hours("working_hours", cfg.working_hours)
 
@@ -449,6 +471,10 @@ def to_dict(cfg: Config) -> dict:
     d = asdict(cfg)
     # YAML has no tuples; plain lists keep the file readable and hand-editable.
     d["perimeter"] = [list(p) for p in cfg.perimeter]
+    d["fence"] = [list(p) for p in cfg.fence]
+    for k in ("site_file", "fence", "fence_gap_m"):
+        if not d[k]:
+            del d[k]            # most sites don't use them: keep the file short
     for z in d["zones"]:
         z["points"] = [list(p) for p in z["points"]]
     return d
@@ -506,11 +532,13 @@ def from_dict(data: dict) -> Config:
             v = d[name]
             # YAML gives ints for "10"; store floats so maths later is uniform.
             setattr(cfg, name, float(v) if isinstance(v, int) and not isinstance(v, bool) else v)
-    for name in ("working_hours", "investigate_at", "connection"):
+    for name in ("working_hours", "investigate_at", "connection", "site_file", "fence_gap_m"):
         if name in d:
             setattr(cfg, name, d[name])
     if "perimeter" in d:
         cfg.perimeter = _points(d["perimeter"])
+    if "fence" in d:
+        cfg.fence = _points(d["fence"])
     if "zones" in d:
         if not isinstance(d["zones"], list):
             problems.append("zones must be a list")

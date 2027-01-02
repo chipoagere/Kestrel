@@ -71,6 +71,10 @@ No simulator needed.
 - [x] Custom perimeter routes shaped like a real site boundary
 - [x] Simulated camera in Gazebo
 - [x] AI detection of people (vehicles to come)
+- [x] Fence from exact GPS pins: typed, clicked on a map, or uploaded
+- [ ] Ground-following height, for pits and rock dumps (now: metres above take-off)
+- [ ] Zones and gates as GPS pins
+- [ ] Splitting a big site into sectors automatically
 - [ ] Alerts to a security dashboard
 - [ ] Testing on real hardware (PX4/ArduPilot dev kit)
 - [ ] Drone-in-a-box: automatic docking and recharging

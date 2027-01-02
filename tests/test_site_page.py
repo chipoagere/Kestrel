@@ -39,7 +39,7 @@ def test_pins_are_listed_and_still_there_after_closing(app, page):
     assert page.status.text() == "NO SITE YET"
     three(page)
     assert names(page) == ["Gate", "Dump", "Pit"] and page.where.text() == ""
-    assert "3 PINS" in page.status.text() and "CAN'T BE FLOWN" in page.status.text()
+    assert "3 PINS" in page.status.text() and "CAN'T BE FLOWN UNTIL CONFIRMED" in page.status.text()
     again = SitePage(page.folder)
     assert names(again) == ["Gate", "Dump", "Pit"]
 
@@ -221,3 +221,53 @@ def test_satellite_pictures_are_only_asked_for_while_the_page_is_open(app, tmp_p
     assert p.tiles.enabled
     p.hide()
     assert not p.tiles.enabled
+
+
+# ---------- the checks and the file upload ----------
+
+def small_site(page):
+    for where in ("-20.5, 28.5", "-20.497, 28.5", "-20.497, 28.503", "-20.5, 28.503"):
+        add(page, where)
+
+
+def test_a_swapped_pin_is_explained_and_cant_be_confirmed(page):
+    small_site(page)
+    add(page, "28.5, -20.4985")
+    assert "swapped" in page.facts.text() and not page.b_confirm.isEnabled()
+
+
+def test_battery_time_is_kept_and_doesnt_undo_confirming(page):
+    small_site(page)
+    page.b_confirm.click()
+    assert "rock dump" in page.message.text()
+    page.b_confirm.click()
+    assert "--site" in page.status.text()
+    page.battery.setValue(4)
+    site = gps_site.load(page.path)
+    assert site.battery_min == 4 and site.confirmed and "sectors" in page.warnings.text()
+
+
+def test_far_from_the_drone_is_pointed_out(page):
+    small_site(page)
+    page.set_home((-20.5, 28.501))
+    assert "km from the drone" not in page.warnings.text()
+    page.set_home((20.5, 28.501))
+    assert "km from the drone" in page.warnings.text()
+
+
+def test_upload_asks_then_makes_a_new_unconfirmed_site(page, tmp_path, monkeypatch):
+    f = tmp_path / "lease.csv"
+    f.write_text("lat,lon\n-20.5,28.5\n-20.497,28.5\n-20.497,28.503\n-20.5,28.503\n")
+    asked, answers = [], [0]
+    monkeypatch.setattr(page, "_pick", lambda title, q, options: asked.append(title) or answers.pop(0))
+    monkeypatch.setattr(page, "_ask_text", lambda title, q: "Lease")
+    assert page.upload(str(f)) and asked == ["Which map system?"]
+    assert page.site.name == "Lease" and len(page.site.pins) == 4 and not page.site.confirmed
+    assert "came from lease.csv" in page.warnings.text()
+    answers.append(0)
+    assert not page.upload(str(f)) and "already a site" in page.message.text()
+    answers.append(None)                                        # backed out of the question
+    assert not page.upload(str(f)) and len(gps_site.saved_sites(page.folder)) == 1
+    answers += [2, 1]                                           # Arc 1950, then the second method
+    monkeypatch.setattr(page, "_ask_text", lambda title, q: "Old survey")
+    assert page.upload(str(f)) and asked[-1] == "How to convert it" and page.site.gap_m > 15

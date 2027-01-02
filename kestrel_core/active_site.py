@@ -19,7 +19,7 @@ from .config import Config, ConfigError, from_dict, to_dict
 FILENAME = "active_site.yaml"
 # Only what Control shows. The rest (e.g. a camera address, which can hold a
 # password) stays in the config file.
-SHARED = ("perimeter", "zones", "geofence_margin_m", "patrol_altitude_m", "battery_return_pct")
+SHARED = ("perimeter", "fence", "fence_gap_m", "zones", "geofence_margin_m", "patrol_altitude_m", "battery_return_pct")
 
 
 @dataclass
@@ -32,7 +32,7 @@ class ActiveSite:
 def write(cfg: Config, source: str, path: str = FILENAME) -> None:
     full = to_dict(cfg)
     data = {"source": source, "started": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "site": {k: full[k] for k in SHARED}}
+            "site": {k: full[k] for k in SHARED if k in full}}
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write("# Written by Kestrel at the start of each run; Kestrel Control draws it.\n"

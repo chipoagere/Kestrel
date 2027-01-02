@@ -64,6 +64,7 @@ WALKS = {
     "runs at fence": Walk("runs 24 m straight at the fence at night",
                           lambda t: (14 + min(t * 4, 24), 0), 0.25, NIGHT, "ALERT"),
     "runs along": Walk("runs along the fence at night", lambda t: (20, t * 4), 0.25, NIGHT, "CHECK"),
+    "climbs over": Walk("walks over the fence and in, at night", lambda t: (50 - t * 0.7, 0), 0.5, NIGHT, "ALERT"),
     "runs at noon": Walk("runs across open ground at noon", lambda t: (5, t * 4), 0.25, NOON, "WATCH"),
     # Normal: must stay quiet
     "shift run": Walk("runs for the gate at shift change", lambda t: (10 + min(t * 4, 28), 100), 0.25, SHIFT, None),
@@ -82,7 +83,7 @@ WALKS = {
                    lambda t: (38, -45 + back_and_forth(t, 5, 0.5)), 10, NOON, None),
     "shift change": Walk("waits at the gate for 5 min in working hours", lambda t: (38, 100), 5, NOON, None),
     "walks past": Walk("walks up to the fence, waits 30 s and leaves, at night",
-                       lambda t: (max(38, 10 + t), 0) if t < 58 else (38 - (t - 58), 0), 1.5, NIGHT, None),
+                       lambda t: (min(38, 10 + t), 0) if t < 58 else (38 - (t - 58), 0), 1.5, NIGHT, None),
     "further in": Walk("stands 12 m inside the fence for 8 min at night", lambda t: (28, 0), 8, NIGHT, None),
     # Not enough to go on: must not guess
     "glimpses": Walk("there 10 min at night, but seen for 2 s once every 25 s",

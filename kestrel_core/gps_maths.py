@@ -196,3 +196,123 @@ def _closest(loop: list[Point], fence: list[Point]) -> float:
         return 0.0
     return min([geometry.distance_to_boundary(p, fence) for p in loop]
                + [geometry.distance_to_boundary(p, loop) for p in fence])
+
+
+# ---------- the drone's own metres ----------
+
+AUTOPILOT_M_PER_DEG = 111318.84502145034
+
+
+class DroneFrame:
+    """GPS to metres exactly the way ArduPilot does it.
+
+    The autopilot's metres are slightly stretched (see LocalFrame). That
+    doesn't matter as long as both sides stretch the same way: a corner turned
+    into metres with THIS formula is flown to the right place on the ground."""
+
+    def __init__(self, lat: float, lon: float):
+        self.lat, self.lon = lat, lon
+
+    @classmethod
+    def from_fix(cls, lat: float, lon: float, north: float, east: float) -> "DroneFrame":
+        """From where the drone is, said both ways: GPS, and metres."""
+        lat0 = lat - north / AUTOPILOT_M_PER_DEG
+        return cls(lat0, lon - east / (AUTOPILOT_M_PER_DEG * math.cos(math.radians((lat + lat0) / 2))))
+
+    def to_metres(self, lat: float, lon: float) -> Point:
+        return ((lat - self.lat) * AUTOPILOT_M_PER_DEG,
+                (lon - self.lon) * AUTOPILOT_M_PER_DEG * math.cos(math.radians((lat + self.lat) / 2)))
+
+    def to_latlon(self, north: float, east: float) -> tuple[float, float]:
+        lat = self.lat + north / AUTOPILOT_M_PER_DEG
+        return lat, self.lon + east / (AUTOPILOT_M_PER_DEG * math.cos(math.radians((lat + self.lat) / 2)))
+
+
+# ---------- getting from A to B without cutting across the fence ----------
+
+def room(p: Point, fence: list[Point]) -> float:
+    """Metres from p to the fence, or 0 if p is outside it."""
+    return geometry.distance_to_boundary(p, fence) if geometry.point_in_polygon(p, fence) else 0.0
+
+
+def line_room(a: Point, b: Point, fence: list[Point]) -> float:
+    """The least room anywhere on the straight line from a to b."""
+    if not geometry.point_in_polygon(a, fence) or any(
+            geometry.segments_intersect(a, b, c, d) for c, d in zip(fence, fence[1:] + fence[:1])):
+        return 0.0
+    return min(geometry.distance_to_boundary(a, fence), geometry.distance_to_boundary(b, fence),
+               min(geometry.distance_to_segment(c, a, b) for c in fence))
+
+
+class Ways:
+    """Finds the way from one place in the site to another.
+
+    Straight if it can be. If that would cut across a corner of the fence, it
+    goes by the patrol's own corners, which are known to be safe."""
+
+    MOST_CORNERS = 80       # above this, only go corner to next corner (still safe, just longer)
+
+    def __init__(self, fence: list[Point], corners: list[Point], clear: float):
+        self.fence, self.corners, self.clear = fence, corners, clear
+        n = len(corners)
+        self._next: dict[int, list[int]] = {i: [] for i in range(n)}
+        for i in range(n):
+            for j in range(i + 1, n):
+                if (n <= self.MOST_CORNERS or j == i + 1 or (i == 0 and j == n - 1)) \
+                        and line_room(corners[i], corners[j], fence) >= clear:
+                    self._next[i].append(j)
+                    self._next[j].append(i)
+
+    def open(self, a: Point, b: Point) -> bool:
+        """Is the straight line safe? Somebody blown close to the fence must
+        be able to fly away from it, so then it only has to get no closer."""
+        need = min(self.clear, room(a, self.fence))
+        return need > 0 and line_room(a, b, self.fence) >= need - 1e-6
+
+    def find(self, a: Point, b: Point) -> list[Point] | None:
+        """The stops after a, ending at b. None: no safe way."""
+        if self.open(a, b):
+            return [b]
+        # Shortest route over the corners (Dijkstra's method): always carry
+        # on from the nearest corner reached so far.
+        best = {i: (math.dist(a, c), [i]) for i, c in enumerate(self.corners) if self.open(a, c)}
+        last = {i for i, c in enumerate(self.corners) if line_room(c, b, self.fence) >= self.clear - 1e-6}
+        done, answer = set(), None
+        while True:
+            left = [(d, i) for i, (d, _) in best.items() if i not in done]
+            if not left or (answer and min(left)[0] >= answer[0]):
+                break
+            d, i = min(left)
+            done.add(i)
+            path = best[i][1]
+            if i in last:
+                total = d + math.dist(self.corners[i], b)
+                if answer is None or total < answer[0]:
+                    answer = (total, path)
+            for j in self._next[i]:
+                further = d + math.dist(self.corners[i], self.corners[j])
+                if j not in best or further < best[j][0]:
+                    best[j] = (further, path + [j])
+        return [self.corners[i] for i in answer[1]] + [b] if answer else None
+
+
+def way_length(a: Point, way: list[Point]) -> float:
+    return sum(math.dist(p, q) for p, q in zip([a] + way, way))
+
+
+def simplify(loop: list[Point], within: float) -> list[Point]:
+    """Fewer points for the same outline, never more than `within` metres from
+    the original line (the Douglas-Peucker method)."""
+    # A loop has no ends, so cut it at the two points furthest apart (nearly).
+    far = max(range(len(loop)), key=lambda i: math.dist(loop[0], loop[i]))
+    closed = loop + loop[:1]
+    keep, todo = {0, far}, [(0, far), (far, len(loop))]
+    while todo:
+        a, b = todo.pop()
+        if b - a < 2:
+            continue
+        d, i = max((geometry.distance_to_segment(closed[i], closed[a], closed[b]), i) for i in range(a + 1, b))
+        if d > within:                  # the point that sticks out most has to stay
+            keep.add(i)
+            todo += [(a, i), (i, b)]
+    return [loop[i] for i in sorted(keep)]
