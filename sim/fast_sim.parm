@@ -1,0 +1,5 @@
+# For the simulator only: never load this onto a real drone.
+# Gazebo works in 2 ms steps, so it gives 500 motion readings a second.
+# ArduPilot won't arm unless that is at least 1.8 times its own loop rate, so
+# the loop runs 250 times a second here instead of 400.
+SCHED_LOOP_RATE 250

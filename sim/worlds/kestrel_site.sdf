@@ -7,8 +7,11 @@
 -->
 <sdf version="1.9" xmlns:experimental="http://sdformat.org/schemas/experimental">
   <world name="iris_runway">
-    <physics name="1ms" type="ignore">
-      <max_step_size>0.001</max_step_size>
+    <!-- 2 ms steps, not Gazebo's usual 1 ms: half the work, so the simulator
+         keeps up with real time. sim/fast_sim.parm must match: ArduPilot refuses
+         to arm if these steps are too long for its loop rate. -->
+    <physics name="2ms" type="ignore">
+      <max_step_size>0.002</max_step_size>
       <real_time_factor>1.0</real_time_factor>
     </physics>
 
@@ -48,7 +51,8 @@
     </spherical_coordinates>
 
     <light type="directional" name="sun">
-      <cast_shadows>true</cast_shadows>
+      <!-- Shadows are slow to draw, and nothing in Kestrel uses them. -->
+      <cast_shadows>false</cast_shadows>
       <pose>0 0 10 0 0 0</pose>
       <diffuse>0.8 0.8 0.8 1</diffuse>
       <specular>0.8 0.8 0.8 1</specular>

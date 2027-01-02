@@ -29,6 +29,20 @@ CAMERAS=/world/iris_runway/model/iris_with_gimbal/model/gimbal/link/pitch_link/s
 [ -e ~/models/person_standing ] || ln -s ~/models/person ~/models/person_standing
 export GZ_SIM_RESOURCE_PATH=$HOME/models:$GZ_SIM_RESOURCE_PATH
 
+# Draw with the NVIDIA card if there is one; otherwise Gazebo uses the
+# processor, which is much slower. KESTREL_GPU=off ./start_sim.sh turns it off.
+# sim/gpu_fix.c says why the card needs a small fix.
+GPU=""
+FIX=$HOME/.cache/kestrel/gpu_fix.so
+if [ "${KESTREL_GPU:-on}" != off ] && [ -e /dev/dxg ] && nvidia-smi >/dev/null 2>&1; then
+  mkdir -p "$(dirname "$FIX")"
+  if gcc -shared -fPIC -O2 -o "$FIX" sim/gpu_fix.c -ldl; then
+    GPU="env GALLIUM_DRIVER=d3d12 MESA_D3D12_DEFAULT_ADAPTER_NAME=NVIDIA LD_PRELOAD=$FIX"
+    echo "Gazebo will draw with the NVIDIA card."
+  fi
+fi
+if [ -z "$GPU" ]; then echo "Gazebo will draw with the processor (slower)."; fi
+
 # Start fresh if an old session is still running
 tmux kill-session -t $SESSION 2>/dev/null || true
 sleep 1
@@ -40,14 +54,14 @@ echo "Starting Gazebo..."
 # Retried because tmux may still be shutting down the old session, and then
 # says "server exited unexpectedly".
 start_gazebo() {
-  tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && gz sim -s -v4 -r sim/worlds/kestrel_site.sdf; bash"
+  tmux new-session -d -s $SESSION -n gazebo "cd ~/kestrel && $GPU gz sim -s -v4 -r sim/worlds/kestrel_site.sdf; bash"
 }
 for TRY in 1 2 3 4 5; do
   if start_gazebo 2>/dev/null; then break; fi
   if [ "$TRY" = 5 ]; then start_gazebo || exit 1; fi      # last go: show the error and stop
   sleep 1
 done
-tmux new-window -d -t "$SESSION:" -n view "gz sim -g -v4; bash"
+tmux new-window -d -t "$SESSION:" -n view "$GPU gz sim -g -v4; bash"
 
 # Wait until the drone's cameras exist, then switch their streams on:
 # the wide one for patrol, the zoomed one for investigating
@@ -59,7 +73,7 @@ echo "Cameras on."
 
 echo "Starting ArduPilot..."
 tmux new-window -t "$SESSION:" -n sitl \
-  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON $START --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --map --console --out=tcpin:0.0.0.0:5770; bash"
+  "source ~/venv-ardupilot/bin/activate && cd ~/ardupilot && Tools/autotest/sim_vehicle.py -v ArduCopter -N -f gazebo-iris --model JSON $START --add-param-file=$HOME/gz_ws/src/ardupilot_gazebo/config/gazebo-iris-gimbal.parm --add-param-file=$HOME/kestrel/sim/fast_sim.parm --map --console --out=tcpin:0.0.0.0:5770; bash"
 
 # --out=tcpin:0.0.0.0:5770 is for Kestrel Control (Ubuntu app or Windows .exe).
 # SITL's own ports accept one client per run; MAVProxy's accepts reconnects.
@@ -82,11 +96,20 @@ echo "Adding test people..."
 if [ "$PEOPLE" != still ]; then
   WHO=all
   if [ "$PEOPLE" = linger ]; then WHO="linger run"; fi
-  # Everyone, repeating for a long while. Ones with missing files are skipped.
+  # Everyone, going round for as long as the simulator runs. Ones with missing files are skipped.
   tmux new-window -t "$SESSION:" -n people \
-    "cd ~/kestrel && python3 sim/people.py play $WHO --repeat 20; bash"
+    "cd ~/kestrel && python3 sim/people.py play $WHO --forever; bash"
 else
   python3 sim/people.py spawn
+fi
+
+# Is the simulator's clock moving, and how fast?
+sleep 8
+SPEED=$(timeout 30 python3 sim/speed.py || true)
+echo "Simulator speed: ${SPEED:-not moving}"
+if [ -z "$SPEED" ]; then
+  echo "Gazebo has stopped. Run this again, or try: KESTREL_GPU=off $0 $*"
+  exit 1
 fi
 
 echo "Starting Kestrel..."

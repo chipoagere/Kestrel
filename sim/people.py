@@ -7,6 +7,7 @@ Animated people, who also leave a record of the truth in sim/truth/:
 
     python3 sim/people.py play worker pace   # these two, at the same time
     python3 sim/people.py play all --repeat 5
+    python3 sim/people.py play all --forever
     python3 sim/people.py list               # scenarios, and any missing files
     python3 sim/people.py download           # fetch the walking person (once)
 
@@ -147,7 +148,7 @@ def animated(a) -> int:
         return 2
     here = os.path.dirname(os.path.abspath(__file__))
     zones = config.load(os.path.join(here, "kestrel_sim.yaml")).zones
-    return anim.play(names, zones, a.repeat)
+    return anim.play(names, zones, a.repeat, a.forever)
 
 
 def main() -> None:
@@ -155,6 +156,7 @@ def main() -> None:
     p.add_argument("action", choices=["play", "list", "download", "spawn", "walk", "clear"])
     p.add_argument("names", nargs="*", help="scenarios for 'play' (default: all)")
     p.add_argument("--repeat", type=int, default=1, help="play each scenario this many times in a row")
+    p.add_argument("--forever", action="store_true", help="keep going round (much lighter than a big --repeat)")
     p.add_argument("--model", default=os.path.expanduser("~/models/person/model.sdf"),
                    help="person model.sdf (default: ~/models/person/model.sdf)")
     p.add_argument("--speed", type=float, default=1.2, help="walk speed m/s (1.2 walk, 4 run)")

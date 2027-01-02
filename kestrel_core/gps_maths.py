@@ -269,13 +269,15 @@ class Ways:
         need = min(self.clear, room(a, self.fence))
         return need > 0 and line_room(a, b, self.fence) >= need - 1e-6
 
-    def find(self, a: Point, b: Point) -> list[Point] | None:
-        """The stops after a, ending at b. None: no safe way."""
+    def find(self, a: Point, b: Point, people=(), keep_off: float = 0.0) -> list[Point] | None:
+        """The stops after a, ending at b. None: no safe way.
+        Corners within keep_off metres of any of the people aren't used."""
         if self.open(a, b):
             return [b]
         # Shortest route over the corners (Dijkstra's method): always carry
         # on from the nearest corner reached so far.
-        best = {i: (math.dist(a, c), [i]) for i, c in enumerate(self.corners) if self.open(a, c)}
+        busy = {i for i, c in enumerate(self.corners) if any(math.dist(c, p) < keep_off for p in people)}
+        best = {i: (math.dist(a, c), [i]) for i, c in enumerate(self.corners) if i not in busy and self.open(a, c)}
         last = {i for i, c in enumerate(self.corners) if line_room(c, b, self.fence) >= self.clear - 1e-6}
         done, answer = set(), None
         while True:
@@ -291,7 +293,7 @@ class Ways:
                     answer = (total, path)
             for j in self._next[i]:
                 further = d + math.dist(self.corners[i], self.corners[j])
-                if j not in best or further < best[j][0]:
+                if j not in busy and (j not in best or further < best[j][0]):
                     best[j] = (further, path + [j])
         return [self.corners[i] for i in answer[1]] + [b] if answer else None
 

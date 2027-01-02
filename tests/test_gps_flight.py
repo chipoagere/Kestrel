@@ -296,3 +296,18 @@ def test_picking_a_site_in_the_questions(tmp_path):
     cfg = wizard.setup(str(tmp_path / "c.yaml"), ask=lambda q: next(answers), out=out.append, sites=str(folder))
     assert cfg.site_file == str(folder / "U.yaml")
     assert any("'Draft' isn't confirmed" in str(o) for o in out)
+
+
+def test_goes_the_other_way_when_someone_is_near_a_corner():
+    """A ring-shaped choice: an L with the short way round its inner corner."""
+    ell = [(0, 0), (120, 0), (120, 60), (65, 60), (65, 120), (0, 120)]
+    cfg = Config(fence=ell, fence_gap_m=15, perimeter=gps_maths.inset(ell, 15)[0], zones=[])
+    ways = SafetyGate(cfg).ways
+    a, b = (105, 45), (50, 105)
+    short = ways.find(a, b)
+    person = short[0]
+    other = ways.find(a, b, [person], 15)
+    assert len(short) > 1 and other and other[-1] == b
+    assert all(math.dist(p, person) >= 15 for p in other[:-1])
+    for p, q in zip([a] + other, other):
+        assert gps_maths.line_room(p, q, ell) >= 11.99

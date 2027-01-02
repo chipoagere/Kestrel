@@ -303,14 +303,15 @@ class Mission:
 
     # ================= going round the fence's corners =================
 
-    def _next_stop(self, goal):
+    def _next_stop(self, goal, people=()):
         """Where to fly now to get to `goal`: straight there, or first to a
-        corner if the fence is in the way. None if there's no safe way."""
+        corner if the fence is in the way, going round by corners that nobody
+        is standing near. None if there's no safe way."""
         self._via = None
         if not self.cfg.fence:
             return goal
         tel = self.flight.telemetry()
-        way = self.flight.gate.ways.find((tel.north, tel.east), tuple(goal))
+        way = self.flight.gate.ways.find((tel.north, tel.east), tuple(goal), people, self.cfg.standoff_m)
         if way is None:
             return None
         if len(way) > 1:
@@ -330,7 +331,7 @@ class Mission:
         now = self.clock()
         people = self._people(now)
         for _ in range(len(self.cfg.perimeter)):
-            stop = self._next_stop(self.cfg.perimeter[self.wp])
+            stop = self._next_stop(self.cfg.perimeter[self.wp], people)
             if stop and self.flight.goto(*stop, self.cfg.patrol_altitude_m, people=people):
                 self._last_send = now
                 return
@@ -577,9 +578,10 @@ class Mission:
         self._send_resume()
 
     def _send_resume(self) -> None:
-        stop = self._next_stop(self.resume_point) if self.resume_point else None
+        people = self._people(self.clock())
+        stop = self._next_stop(self.resume_point, people) if self.resume_point else None
         if stop is None or not self.flight.goto(
-                *stop, self.cfg.patrol_altitude_m, people=self._people(self.clock())):
+                *stop, self.cfg.patrol_altitude_m, people=people):
             self._enter(State.PATROL)   # carry on to the next corner instead
             return
         self._last_send = self.clock()

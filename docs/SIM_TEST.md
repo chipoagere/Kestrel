@@ -36,7 +36,7 @@ CC BY 4.0) is downloaded from Gazebo Fuel to `~/models/actor` the first time.
 
 ### Animated people
 
-Everyone in the table below starts by themselves and repeats 20 times. To add
+Everyone in the table below starts by themselves and keeps going round. To add
 someone again later, in the `shell` tab:
 
 ```bash
@@ -216,3 +216,19 @@ truly is. At the end it prints `STAYED INSIDE` or `WENT OUTSIDE` and the closest
 came to the fence, and draws a map of the flight. It can run beside a normal
 simulation. Use a small site: a big one takes as long as its patrol, divided by
 `--speedup`. Its battery is made to match the site's battery time.
+
+## 6. If the simulator is slow
+
+`start_sim.sh` prints the speed just before it starts Kestrel, and
+`python3 sim/speed.py` prints it at any time. 100% is as fast as real life.
+Four things keep it up:
+
+- **The NVIDIA card draws the pictures**, if there is one (WSL only). Without
+  it the processor does. `KESTREL_GPU=off ./start_sim.sh` turns it off. Under WSL
+  the card's driver froze about one start in three; `sim/gpu_fix.c` stops that
+  and says how.
+- **People are given to Gazebo as one short round to loop.** It goes through every
+  waypoint on every step, so use `play all --forever`, not a big `--repeat`.
+- **Physics runs in 2 ms steps**, with ArduPilot's loop at 250 a second to match
+  (`sim/fast_sim.parm`, for the simulator only).
+- **No shadows.** Nothing in Kestrel uses them.

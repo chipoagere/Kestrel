@@ -48,6 +48,7 @@ TRUTH_DIR = os.path.join(HERE, "truth")
 CUSTOM_CLIPS = ("dig", "crouch", "climb", "carry")
 FUEL_CLIPS = ("walk", "run", "stand")
 STRIDE_CLIPS = ("walk", "run")
+LEVEL_CLIPS = STRIDE_CLIPS + ("stand",)     # hips stay at one height (within a centimetre)
 
 # Fuel's figures face Gazebo's x axis; Mixamo's, once converted, face -y.
 # Turn them a quarter so they walk forwards rather than sideways.
@@ -60,6 +61,7 @@ LEAD_S = 2.0             # simulator seconds between adding a person and them ap
 HIDDEN_Z = -50.0
 GONE = "gone"            # a step where the person is out of sight; not in the truth
 GONE_S = 5.0
+LOOPS = 100              # how many rounds of the truth to write for someone who never stops
 HIDDEN_FOR_S = 1_000_000
 
 Point = tuple[float, float]
@@ -196,14 +198,16 @@ class Played:
     seconds: float = 0.0
 
 
-def lay_out(sc: Scenario, repeat: int = 1) -> Played:
+def lay_out(sc: Scenario, repeat: int = 1, gap: bool = False) -> Played:
+    """gap: vanish for GONE_S after every round, the last one too. Then each
+    round is exactly the same, so Gazebo can loop one of them."""
     p, yaw = Played(), None
     steps = list(sc.steps)
-    if sc.steps[0].points[0] != sc.steps[-1].points[-1] or sc.steps[-1].back_and_forth:
+    if gap or sc.steps[0].points[0] != sc.steps[-1].points[-1] or sc.steps[-1].back_and_forth:
         # Starting again somewhere else: vanish first, or they'd seem to teleport.
         steps.append(Step(GONE, sc.steps[0].clip, [sc.steps[0].points[0]], seconds=GONE_S))
     steps = steps * repeat
-    if steps[-1].action == GONE:
+    if steps[-1].action == GONE and not gap:
         steps.pop()
     for step in steps:
         ss = samples(step, yaw)
@@ -213,7 +217,19 @@ def lay_out(sc: Scenario, repeat: int = 1) -> Played:
     return p
 
 
+def stands_still(sc: Scenario) -> bool:
+    return all(s.clip == "stand" and len(s.points) == 1 for s in sc.steps)
+
+
 # ---------- the Gazebo actor ----------
+
+def _without_waiting(ss: list[Sample]) -> list[Sample]:
+    """Drop the samples in the middle of a wait: only its two ends matter."""
+    def same(a, b):
+        return (a.north, a.east, a.yaw) == (b.north, b.east, b.yaw)
+    return [s for i, s in enumerate(ss)
+            if i in (0, len(ss) - 1) or not (same(ss[i - 1], s) and same(s, ss[i + 1]))]
+
 
 def _with_clip_detail(ss: list[Sample], clip: "clips.Clip") -> list[Sample]:
     """Extra samples for clips whose hips go up and down: every HIP_SAMPLE_S,
@@ -231,11 +247,15 @@ def _with_clip_detail(ss: list[Sample], clip: "clips.Clip") -> list[Sample]:
 
 def _hip_height(clip: "clips.Clip", name: str, t: float) -> float:
     # Stride clips play by distance, not time, and their hips barely move.
-    return float(clip.hip_heights.mean()) if name in STRIDE_CLIPS else clip.hip_at(t)
+    return float(clip.hip_heights.mean()) if name in LEVEL_CLIPS else clip.hip_at(t)
 
 
-def actor_sdf(name: str, played: Played, added_at: float) -> str:
-    """The actor, hidden for LEAD_S after `added_at` (simulator seconds)."""
+def actor_sdf(name: str, played: Played, added_at: float, loop: bool = False) -> str:
+    """The actor, hidden for LEAD_S after `added_at` (simulator seconds).
+    loop: `played` is one round, laid out with a gap, to go on for ever.
+
+    Keep the waypoints few: Gazebo works through all of them on every step, so
+    nine people with 20 rounds each written out ran at a third of the speed."""
     used = sorted({s.clip for s, _, _ in played.parts})
     loaded = {c: clips.load(clip_path(c)) for c in used}
     hide_clip = played.parts[0][0].clip
@@ -244,12 +264,18 @@ def actor_sdf(name: str, played: Played, added_at: float) -> str:
     trajectories = [(hide_clip, [(0, first, HIDDEN_Z), (LEAD_S, first, HIDDEN_Z)])]
     for step, _, ss in played.parts:
         c = loaded[step.clip]
-        if step.clip not in STRIDE_CLIPS and step.action != GONE:
+        if step.action == GONE or step.clip in LEVEL_CLIPS:
+            ss = _without_waiting(ss)
+        else:
             ss = _with_clip_detail(ss, c)
+        if loop and step is played.parts[-1][0]:
+            # The next round starts with LEAD_S of hiding, so hide less here.
+            ss = [replace(s, t=s.t * (1 - LEAD_S / GONE_S)) for s in ss]
         trajectories.append((step.clip, [
             (s.t, s if step.clip in STRIDE_CLIPS else replace(s, yaw=s.yaw + c.unturn_at(s.t)),
              HIDDEN_Z if step.action == GONE else _hip_height(c, step.clip, s.t)) for s in ss]))
-    trajectories.append((hide_clip, [(0, last, HIDDEN_Z), (HIDDEN_FOR_S, last, HIDDEN_Z)]))
+    if not loop:
+        trajectories.append((hide_clip, [(0, last, HIDDEN_Z), (HIDDEN_FOR_S, last, HIDDEN_Z)]))
 
     x = ['<?xml version="1.0"?>', '<sdf version="1.9">', f'<actor name="{escape(name)}">',
          f"<skin><filename>{escape(skin)}</filename><scale>1.0</scale></skin>"]
@@ -384,8 +410,9 @@ def usable(names) -> list[str]:
     return good
 
 
-def play(names, zones, repeat: int = 1) -> int:
-    """Start the scenarios together, wait for them, and save the truth."""
+def play(names, zones, repeat: int = 1, forever: bool = False) -> int:
+    """Start the scenarios together, wait for them, and save the truth.
+    forever: keep going round, and write LOOPS rounds of truth."""
     names = usable(names)
     if not names:
         print("nothing to play")
@@ -396,16 +423,21 @@ def play(names, zones, repeat: int = 1) -> int:
         return 1
     runs = []
     for n in names:
-        sc, played = SCENARIOS[n], lay_out(SCENARIOS[n], repeat)
+        sc = SCENARIOS[n]
+        if forever and stands_still(sc):        # one long stay, not many short ones
+            sc = replace(sc, steps=[replace(s, seconds=s.seconds * LOOPS) for s in sc.steps])
+        loop = forever and not stands_still(sc)
+        played = lay_out(sc, LOOPS, gap=True) if loop else lay_out(sc, repeat)
         actor = f"{sc.person}_{int(now * 1000)}"
         now = sim_time() or now
-        if not add_actor(actor_sdf(actor, played, now), actor):
+        sdf = actor_sdf(actor, lay_out(sc, gap=True), now, loop=True) if loop else actor_sdf(actor, played, now)
+        if not add_actor(sdf, actor):
             print(f"Gazebo refused to add {sc.person}")
             continue
         truth = Truth(n, sc, played, actor, now + LEAD_S, zones)
         truth.save("running")
         runs.append(truth)
-        print(f"{sc.person}: {sc.about} ({played.seconds:.0f} simulator seconds)")
+        print(f"{sc.person}: {sc.about} ({'again and again' if forever else f'{played.seconds:.0f} simulator seconds'})")
     try:
         left = list(runs)
         while left:

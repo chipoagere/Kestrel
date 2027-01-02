@@ -285,3 +285,27 @@ def test_still_people_are_unchanged(monkeypatch):
     people.clear()
     assert [s for s, _ in sent] == ["create"] * 3 + ["remove"] * 3
     assert 'name: "worker" pose: {position: {x: 4, y: 8, z: 0}}' in sent[0][1]
+
+
+# ---------- going round for ever ----------
+
+def test_gazebos_loop_matches_the_truth(fake_clips):
+    """Gazebo repeats one round; the truth has many. They must stay in step."""
+    for name, sc in an.SCENARIOS.items():
+        if an.stands_still(sc):
+            continue
+        sdf = an.actor_sdf("p1", an.lay_out(sc, gap=True), 100.0, loop=True)
+        ts = ET.fromstring(sdf).findall("actor/script/trajectory")
+        one_round = sum(float(t.findall("waypoint")[-1].findtext("time")) for t in ts)
+        truth_round = an.lay_out(sc, 3, gap=True).seconds / 3
+        assert one_round == pytest.approx(truth_round, abs=0.01), name
+        assert all(p[2] == an.HIDDEN_Z for p in poses(ts[0]) + poses(ts[-1]))
+
+
+def test_people_are_light_enough_for_gazebo(fake_clips):
+    """Gazebo goes through every waypoint on every step."""
+    total = sum(an.actor_sdf("p", an.lay_out(sc, gap=True), 0, loop=True).count("<waypoint>")
+                for sc in an.SCENARIOS.values())
+    assert total < 4000
+    still = an.lay_out(an.SCENARIOS["linger"])
+    assert an.actor_sdf("p", still, 0).count("<waypoint>") < 10
