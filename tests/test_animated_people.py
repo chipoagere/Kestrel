@@ -230,7 +230,7 @@ def test_truth_says_who_did_what_where_and_when(tmp_path):
     run, stand = t.data["actions"]
     assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [65, 20], [43, 20])
     assert run["start_sim"] == 50 and run["end_sim"] == stand["start_sim"] == pytest.approx(56.1)
-    assert stand["where"] == {"zones": [], "nearest_zone": "north fence strip", "metres_away": 3.0}
+    assert stand["where"] == {"zones": [], "nearest_zone": "fuel store", "metres_away": 7.1}
     assert make_truth(tmp_path, "worker").data["actions"][0]["where"] == {"zones": ["pit"]}
 
 

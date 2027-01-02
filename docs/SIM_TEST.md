@@ -2,17 +2,17 @@
 
 The scenario: three people, each testing a different rule. The site is
 about 45 m across, with a work area, a restricted fuel store and a strip along the
-north fence. The layout is in `sim/kestrel_sim.yaml`, and the people
+north edge of the patrol perimeter. The layout is in `sim/kestrel_sim.yaml`, and the people
 positions are in `sim/people.py`.
 
 ```
  north
    ^          walker (65,20) walks south to (43,20), just outside the fence
    |               |
- 40 +--------------v-----------------+   <- north fence (perimeter)
-   |  north fence strip (35..40)      |
+ 40 +--------------v-----------------+   <- north fence
    |                    +----------+  |
-   |                    |fuel store|  |
+   |    ##########      |fuel store|  |   ### north fence strip: north 27..32,
+   |    ##########      |          |  |       east 8..22, inside the perimeter
    |                    | intruder |  |   restricted zone
    |                    |  (28,36) |  |
    |  +--------+        +----------+  |

@@ -37,9 +37,11 @@ def export_csv(report: I.Report, path: str) -> int:
                 ne, ll = r.north_east, r.lat_lon
                 is_alert = kind == "alert"
                 photo = r.snapshot if is_alert else None
+                in_zones = I.alert_zones(r, report.dataset.zones) if is_alert else \
+                    I.zones_names_at(ne, report.dataset.zones)
                 w.writerow([
                     inc.number, inc.session, kind, r.stamp, r.level if is_alert else "",
-                    r.person, "; ".join(I.zones_names_at(ne, report.dataset.zones)) if ne else "",
+                    r.person, "; ".join(in_zones),
                     f"{ne[0]:.1f}" if ne else "", f"{ne[1]:.1f}" if ne else "",
                     f"{ll[0]:.6f}" if ll else "", f"{ll[1]:.6f}" if ll else "",
                     inc.movement.label, I.REVIEW_TEXT[inc.review],

@@ -101,6 +101,8 @@ HOME = (-35.363261, 149.165293)
 
 
 def test_every_zone_in_the_config_is_drawn(app, tmp_path, no_network):
+    from PySide6.QtCore import QPointF, Qt
+    from control import geo
     from kestrel_core.config import load
     cfg = load(SIM_CONFIG)
     assert cfg.zones, "the sim config should have zones to check"
@@ -109,6 +111,12 @@ def test_every_zone_in_the_config_is_drawn(app, tmp_path, no_network):
     for z in cfg.zones:
         poly = w.map.zone_items[z.name].polygon()
         assert poly.count() == len(z.points)
+        # The map agrees with the zone check about which way round north and
+        # east go: a spot inside this zone is drawn inside this zone only.
+        north, east = (sum(p[i] for p in z.points) / len(z.points) for i in (0, 1))
+        spot = QPointF(*geo.to_scene(north, east))
+        assert [name for name, item in w.map.zone_items.items()
+                if item.polygon().containsPoint(spot, Qt.OddEvenFill)] == [z.name]
     w.close()
 
 

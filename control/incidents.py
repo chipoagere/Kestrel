@@ -60,6 +60,8 @@ REVIEW_REAL, REVIEW_FALSE, REVIEW_NONE = "real", "false", "not reviewed"
 REVIEW_TEXT = {REVIEW_REAL: "Real threat", REVIEW_FALSE: "False alarm", REVIEW_NONE: "Not reviewed"}
 _REASON_RE = re.compile(r"^([+-]\d+)\s+(.*)$")
 _RESTRICTED_REASON_RE = re.compile(r"restricted zone '([^']+)'")
+# The three ways kestrel_core.assessment says somebody was in a zone.
+_ZONE_REASON_RE = re.compile(r"inside (?:work area|restricted zone|fence buffer) '([^']+)'")
 _NUM_RE = re.compile(r"(?<![\d:.])\d+(?:\.\d+)?(?![\d:])")   # measurements, not clock times
 
 
@@ -157,6 +159,19 @@ def zones_at(ne, zones) -> list:
 
 def zones_names_at(ne, zones) -> list[str]:
     return [z.name for z in zones_at(ne, zones)]
+
+
+def alert_zones(a: Alert, zones) -> list[str]:
+    """Zones an alert was in: the ones its logged position falls in, plus the
+    ones Kestrel named in its reasons. The position alone isn't enough: the
+    log rounds it to whole metres, so 39.8 is logged as 40, which is off the
+    edge of a strip that ends at 40."""
+    names = zones_names_at(a.north_east, zones)
+    for r in a.reasons:
+        m = _ZONE_REASON_RE.search(r)
+        if m and m.group(1) not in names:
+            names.append(m.group(1))
+    return names
 
 
 # ---------- incidents ----------
@@ -370,12 +385,11 @@ def analyse_movement(inc: Incident, zones) -> Movement:
             if z.kind == "restricted" and z.name not in restricted:
                 restricted.append(z.name)
     for a in inc.alerts:
+        entered += [name for name in alert_zones(a, zones) if name not in entered]
         for r in a.reasons:
             m = _RESTRICTED_REASON_RE.search(r)
             if m and m.group(1) not in restricted:
                 restricted.append(m.group(1))
-                if m.group(1) not in entered:
-                    entered.append(m.group(1))
     inc.zones, inc.restricted = entered, restricted
 
     if restricted:
