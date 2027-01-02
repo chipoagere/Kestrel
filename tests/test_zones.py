@@ -60,3 +60,10 @@ def test_the_strip_is_on_the_inside_of_the_perimeters_north_edge():
     strip = ZONES["north fence strip"].points
     assert max(n for n, _ in strip) == max(n for n, _ in CFG.perimeter)
     assert all(geometry.inside_with_margin(p, CFG.perimeter, 0.0) for p in strip)
+
+
+def test_the_north_fence_runs_along_the_strip_and_stops_at_the_fuel_store():
+    a, b = (tuple(p) for p in CFG.behaviour["fences"][0]["points"])
+    strip, store = ZONES["north fence strip"].points, ZONES["fuel store"].points
+    assert a[0] == b[0] == max(n for n, _ in strip)
+    assert a[1] <= min(e for _, e in strip) and max(e for _, e in strip) <= b[1] <= min(e for _, e in store)

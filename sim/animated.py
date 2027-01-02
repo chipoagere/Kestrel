@@ -96,18 +96,18 @@ SCENARIOS = {
     "pace": Scenario("pacer", "person pacing beside the fuel store for 90 s", [
         Step("pace", "walk", [(23.5, 39), (27, 39)], speed=1.0, seconds=90, back_and_forth=True)]),
     "run": Scenario("runner", "person running to the north fence", [
-        Step("run", "run", [(65, 20), (43, 20)], speed=4.0),
-        Step("stand", "stand", [(43, 20)], seconds=15)]),
+        Step("run", "run", [(57, 20), (35, 20)], speed=4.0),
+        Step("stand", "stand", [(35, 20)], seconds=15)]),
     "linger": Scenario("lingerer", "person standing just outside the north fence for 4 min", [
-        Step("stand", "stand", [(42.5, 14)], seconds=240, facing_deg=180)]),
+        Step("stand", "stand", [(34.5, 14)], seconds=240, facing_deg=180)]),
     "pass": Scenario("passer", "person walking past, outside the north fence", [
-        Step("walk", "walk", [(45, -5), (45, 40)], speed=1.3)]),
+        Step("walk", "walk", [(37, -5), (37, 23)], speed=1.3)]),
     "dig": Scenario("digger", "person digging in the pit", [
         Step("dig", "dig", [(10, 5)], seconds=40)]),
     "crouch": Scenario("croucher", "person crouching beside the fuel store", [
         Step("crouch", "crouch", [(23.5, 37)], seconds=40)]),
     "climb": Scenario("climber", "person climbing at the north fence", [
-        Step("climb", "climb", [(40, 21)], seconds=30, facing_deg=180)]),
+        Step("climb", "climb", [(31.5, 20)], seconds=30, facing_deg=180)]),
     "carry": Scenario("carrier", "person carrying something away from the fuel store", [
         Step("carry", "carry", [(24, 38), (14, 38)], speed=1.0)]),
 }

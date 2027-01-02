@@ -7,12 +7,11 @@ positions are in `sim/people.py`.
 
 ```
  north
-   ^          walker (65,20) walks south to (43,20), just outside the fence
+   ^          walker (57,20) walks south to (35,20), just outside the fence
    |               |
- 40 +--------------v-----------------+   <- north fence
-   |                    +----------+  |
-   |    ##########      |fuel store|  |   ### north fence strip: north 27..32,
-   |    ##########      |          |  |       east 8..22, inside the perimeter
+ 38|               v    +----------+
+ 32|=================== |fuel store|      === north fence, also the patrol's north edge
+   |    ##########      |          |      ### north fence strip: north 27..32, east 8..22
    |                    | intruder |  |   restricted zone
    |                    |  (28,36) |  |
    |  +--------+        +----------+  |

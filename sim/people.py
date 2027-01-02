@@ -33,9 +33,9 @@ WORLD = "iris_runway"
 PEOPLE = {
     "worker": (8, 4),       # inside work area "pit"
     "intruder": (28, 36),   # inside restricted zone "fuel store"
-    "walker": (65, 20),     # outside the north fence (fence at north = 40)
+    "walker": (57, 20),     # outside the north fence (fence at north = 32)
 }
-WALK_TO = (43, 20)          # stops 3 m outside the fence
+WALK_TO = (35, 20)          # stops 3 m outside the fence
 
 
 def gazebo_xy(north: float, east: float) -> tuple[float, float]:

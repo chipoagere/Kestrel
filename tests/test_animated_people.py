@@ -57,7 +57,7 @@ def test_runner_runs_fast_enough_for_the_running_rule_and_ends_at_the_fence():
     step, _, ss = an.lay_out(an.SCENARIOS["run"]).parts[0]
     assert max(speeds(ss)) == pytest.approx(4.0, rel=0.01)
     assert max(speeds(ss)) > config.default_assessment()["running_speed_mps"]
-    assert (ss[-1].north, ss[-1].east) == pytest.approx((43, 20))
+    assert (ss[-1].north, ss[-1].east) == pytest.approx((35, 20))
 
 
 def test_lingerer_stays_within_reach_of_the_fence_rule():
@@ -156,7 +156,7 @@ def test_actor_is_hidden_before_and_after(fake_clips):
 
 def test_gazebo_x_is_east_and_y_is_north(fake_clips):
     first = poses(actor("run").find("script").findall("trajectory")[1])[0]
-    assert first[:2] == [20, 65]
+    assert first[:2] == [20, 57]
     assert first[5] == pytest.approx(-math.pi / 2, abs=1e-3)      # facing south
 
 
@@ -228,9 +228,9 @@ def make_truth(tmp_path, name="run", repeat=1):
 def test_truth_says_who_did_what_where_and_when(tmp_path):
     t = make_truth(tmp_path)
     run, stand = t.data["actions"]
-    assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [65, 20], [43, 20])
+    assert (run["who"], run["action"], run["from"], run["to"]) == ("runner", "run", [57, 20], [35, 20])
     assert run["start_sim"] == 50 and run["end_sim"] == stand["start_sim"] == pytest.approx(56.1)
-    assert stand["where"] == {"zones": [], "nearest_zone": "fuel store", "metres_away": 7.1}
+    assert stand["where"] == {"zones": [], "nearest_zone": "north fence strip", "metres_away": 3.0}
     assert make_truth(tmp_path, "worker").data["actions"][0]["where"] == {"zones": ["pit"]}
 
 
