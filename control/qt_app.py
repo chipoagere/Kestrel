@@ -224,7 +224,8 @@ class MainWindow(QMainWindow):
         self.pages.addWidget(reports_page)
         # The fence as GPS pins, saved next to the log. Editing it sends
         # nothing to the drone. The demo keeps its pins in memory only.
-        self.site_page = SitePage(None if demo else os.path.join(self.log_dir, gps_site.DIRNAME))
+        self.site_page = SitePage(None if demo else os.path.join(self.log_dir, gps_site.DIRNAME),
+                                  self.settings.tiles, cache_dir or default_cache_dir())
         fence_page = QWidget()
         fl = QVBoxLayout(fence_page)
         fl.setContentsMargins(28, 16, 28, 22)
@@ -599,6 +600,7 @@ class MainWindow(QMainWindow):
         if moved:
             self.home = new
             self.tiles.set_home(new)
+            self.site_page.set_home(new)
             self.tiles.request_refresh()
             self._show_site_on_globe()
         if source != self.home_source or moved:
@@ -1007,4 +1009,5 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         self._stop_link()
         self.tiles.set_enabled(False)
+        self.site_page.tiles.set_enabled(False)
         super().closeEvent(event)

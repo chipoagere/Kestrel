@@ -89,7 +89,21 @@ It accepts:
 Anything unclear is refused with the reason, never guessed. Phone GPS can be
 several metres out, so no pin is exact.
 
-**These pins can't be flown yet.** The map, the checks and Confirm come first.
+On the map you can click to add a pin and drag one to move it. The solid line is
+the fence; the dashed line is where the drone would fly, the **safety gap**
+inside it (15 m unless you change it). Below the list are the fence's length,
+its area and roughly how long one patrol takes, at 5 m/s with a look round at
+every corner. A drone set to fly faster takes less.
+
+**CONFIRM THIS FENCE** shows the whole shape and asks you to press again. Adding,
+moving, reordering or deleting a pin, or changing the gap, means confirming
+again. It can't be confirmed if the lines cross, if there's no room for the gap,
+or if a narrow part would cut the flight path in pieces.
+
+The satellite pictures come from the map provider, which can tell which area
+you look at. The pins themselves are never sent. **DARK** asks for no pictures.
+
+**These pins can't be flown yet.** The remaining checks come first.
 Until then the perimeter is still set in metres from take-off, in
 `python kestrel.py`'s setup questions or the config file.
 

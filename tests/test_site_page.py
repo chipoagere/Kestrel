@@ -100,3 +100,124 @@ def test_demo_saves_nothing(app, tmp_path, monkeypatch):
     p = SitePage(None)
     three(p)
     assert p.table.rowCount() == 3 and "NOT SAVED" in p.status.text() and os.listdir(tmp_path) == []
+
+
+# ---------- the map, with a real (pretend) mouse ----------
+
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+
+HOME = (-20.1234, 30.5678)
+
+
+@pytest.fixture
+def shown(page):
+    page.resize(1300, 720)
+    page.set_home(HOME)
+    page.show()
+    QTest.qWait(1)
+    yield page
+    page.close()
+
+
+def click(page, x, y):
+    QTest.mouseClick(page.map.viewport(), Qt.LeftButton, pos=QPoint(x, y))
+
+
+def drag(page, a, b):
+    v = page.map.viewport()
+    QTest.mousePress(v, Qt.LeftButton, pos=a)
+    QTest.mouseMove(v, (a + b) / 2)
+    QTest.mouseMove(v, b)
+    QTest.mouseRelease(v, Qt.LeftButton, pos=b)
+
+
+def on_screen(page, i):
+    return page.map.mapFromScene(page.map._markers[i].pos())
+
+
+def square(page):
+    for x, y in ((150, 150), (450, 150), (450, 450), (150, 450)):
+        click(page, x, y)
+
+
+def test_clicking_adds_pins_where_the_mouse_is(shown):
+    square(shown)
+    assert len(shown.site.pins) == 4 and len(shown.map._markers) == 4
+    for i, (x, y) in enumerate(((150, 150), (450, 150), (450, 450), (150, 450))):
+        assert (on_screen(shown, i) - QPoint(x, y)).manhattanLength() <= 2      # the view didn't jump
+    a, b, c, _ = shown.site.pins
+    assert a.lon < b.lon and b.lat > c.lat                  # right is east, down is south
+    assert shown.map._fence[0].polygon().count() == 4       # a closed shape: last joins first
+    assert "Fence" in shown.facts.text() and "One patrol" in shown.facts.text()
+    shown.b_click.setChecked(False)
+    click(shown, 300, 300)
+    assert len(shown.site.pins) == 4
+
+
+def test_dragging_a_pin_moves_it_and_dragging_the_background_adds_nothing(shown):
+    square(shown)
+    before = [(p.lat, p.lon) for p in shown.site.pins]
+    drag(shown, on_screen(shown, 1), QPoint(520, 100))
+    after = [(p.lat, p.lon) for p in gps_site.load(shown.path).pins]
+    assert after[1][0] > before[1][0] and after[1][1] > before[1][1]            # north-east
+    assert [after[i] for i in (0, 2, 3)] == [pytest.approx(before[i], abs=1e-6) for i in (0, 2, 3)]
+    assert (on_screen(shown, 1) - QPoint(520, 100)).manhattanLength() <= 2
+    drag(shown, QPoint(300, 300), QPoint(360, 340))
+    assert len(shown.site.pins) == 4
+
+
+def test_clicking_a_pin_selects_it_and_a_double_click_adds_one_pin(shown):
+    square(shown)
+    at = on_screen(shown, 2)
+    click(shown, at.x(), at.y())
+    assert shown.table.currentRow() == 2 and len(shown.site.pins) == 4
+    v = shown.map.viewport()
+    QTest.mouseClick(v, Qt.LeftButton, pos=QPoint(300, 200))
+    QTest.mouseDClick(v, Qt.LeftButton, pos=QPoint(300, 200))
+    assert len(shown.site.pins) == 5
+
+
+def test_confirm_takes_two_looks_and_any_change_cancels_it(shown):
+    square(shown)
+    shown.b_confirm.click()
+    assert not shown.site.confirmed and "YES" in shown.b_confirm.text()
+    shown.b_confirm.click()
+    assert gps_site.load(shown.path).confirmed and not shown.b_confirm.isEnabled()
+    assert not shown.map.adding                             # a stray click can't change it
+    shown.table.item(0, 1).setText("Gate")                  # a name isn't the shape
+    assert gps_site.load(shown.path).confirmed
+    shown.gap.setValue(20)
+    assert not gps_site.load(shown.path).confirmed and "confirming again" in shown.message.text()
+    shown.b_confirm.click()
+    drag(shown, on_screen(shown, 0), on_screen(shown, 0) - QPoint(30, 30))
+    assert "YES" not in shown.b_confirm.text()              # half-way through counts for nothing
+
+
+def test_crossed_lines_cannot_be_confirmed(shown):
+    for x, y in ((150, 150), (450, 450), (450, 150), (150, 450)):
+        click(shown, x, y)
+    assert "cross" in shown.facts.text() and not shown.b_confirm.isEnabled()
+
+
+def test_pins_sit_on_the_right_spot_of_the_satellite_picture(page):
+    """Even 5 km from where the map started, where two formulas for metres
+    would disagree by almost 30 m."""
+    from control import tiles
+    page.set_home(HOME)
+    lat, lon = HOME[0] + 0.045, HOME[1] + 0.045
+    x, y = tiles.latlon_to_tile(lat, lon, 17)
+    top, left, bottom, right = tiles.tile_local_rect(HOME, 17, int(x), int(y))
+    spot = QPointF(left + (right - left) * (x % 1), -(top + (bottom - top) * (y % 1)))
+    assert (page.map._to_map(lat, lon) - spot).manhattanLength() < 0.1
+
+
+def test_satellite_pictures_are_only_asked_for_while_the_page_is_open(app, tmp_path):
+    from control.tiles import TileSource
+    p = SitePage(str(tmp_path / "s"), TileSource(), str(tmp_path / "t"))
+    p.tiles._fetch = lambda key: None
+    assert not p.tiles.enabled
+    p.show()
+    assert p.tiles.enabled
+    p.hide()
+    assert not p.tiles.enabled

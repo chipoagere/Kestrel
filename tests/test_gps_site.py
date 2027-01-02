@@ -6,6 +6,7 @@ import subprocess
 
 import pytest
 
+from kestrel_core import gps_maths
 from kestrel_core import gps_site as g
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -105,3 +106,62 @@ def test_a_site_name_cannot_leave_the_folder():
 def test_git_ignores_site_files():
     r = subprocess.run(["git", "check-ignore", "-q", "sites/Test_Mine.yaml"], cwd=ROOT)
     assert r.returncode in (0, 128)         # 128: not a git checkout, so nothing to leak
+
+
+# ---------- the finished shape ----------
+
+def box(half_m, gap=15.0):
+    """A square site, `half_m` metres from its middle to each side."""
+    f = gps_maths.LocalFrame(LAT, LON)
+    s = g.GpsSite("Box", gap_m=gap)
+    for n, e in ((1, -1), (1, 1), (-1, 1), (-1, -1)):
+        s.add(g.Location(*f.to_latlon(n * half_m, e * half_m)))
+    return s
+
+
+@pytest.mark.parametrize("half", [100, 5000])
+def test_length_area_and_patrol_time(half):
+    m = g.measure(box(half))
+    assert m.problem == "" and len(m.routes) == 1 and len(m.routes[0]) == 4
+    assert m.length_m == pytest.approx(8 * half, abs=0.05)
+    assert m.area_m2 == pytest.approx((2 * half) ** 2, rel=1e-5)
+    assert m.route_m == pytest.approx(8 * (half - 15), abs=0.05)
+    assert m.patrol_s == pytest.approx(m.route_m / 5 + 4 * 14)       # 14 s to look round at each corner
+
+
+def test_shapes_that_cannot_be_used_say_why():
+    assert "at least 3" in g.measure(site(2)).problem
+    crossed = box(100)
+    crossed.move(0, 1)
+    assert "cross" in g.measure(crossed).problem and g.measure(crossed).area_m2 == 0
+    assert "no room" in g.measure(box(14)).problem
+    with pytest.raises(ValueError, match="cross"):
+        crossed.confirm()
+    assert not crossed.confirmed
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s.add(g.Location(LAT, LON)), lambda s: s.place(0, LAT, LON), lambda s: s.move(0, 1),
+    lambda s: s.remove(0), lambda s: s.set_gap(20)])
+def test_changing_the_shape_cancels_confirm(tmp_path, change):
+    s, path = box(100), str(tmp_path / "b.yaml")
+    s.confirm()
+    g.save(s, path)
+    assert g.load(path).confirmed
+    change(s)
+    assert not s.confirmed
+
+
+def test_gap_is_saved_and_kept_sensible(tmp_path):
+    s, path = box(100, gap=25.0), str(tmp_path / "b.yaml")
+    g.save(s, path)
+    assert g.load(path).gap_m == 25
+    for bad in (0, 101, float("nan")):
+        with pytest.raises(ValueError, match="between"):
+            s.set_gap(bad)
+    text = open(path).read()
+    open(path, "w").write(text.replace("safety_gap_m: 25.0", "safety_gap_m: 0"))
+    with pytest.raises(ValueError, match="gap"):
+        g.load(path)
+    open(path, "w").write(text.replace("safety_gap_m: 25.0\n", ""))      # a file from step 1
+    assert g.load(path).gap_m == 15

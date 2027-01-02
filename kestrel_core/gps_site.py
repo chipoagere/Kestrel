@@ -2,8 +2,9 @@
 A site's fence as GPS pins: reading a location somebody typed or pasted, and
 keeping the pins in a private file on this computer.
 
-Nothing here flies anything, and nothing flies these pins yet: a site stays
-"confirmed: false" until the map and the checks exist.
+Nothing here flies anything, and nothing flies these pins yet. A site is
+"confirmed" only after somebody has looked at the finished shape on the map,
+and any change to the shape takes that away again.
 
 The rule throughout is never to guess. A pin in the wrong place is a drone in
 the wrong place, so anything unclear is refused with a message saying what to
@@ -19,7 +20,12 @@ from urllib.parse import parse_qs, unquote_plus, urlsplit
 
 import yaml
 
+from . import geometry, gps_maths
+
 DIRNAME = "sites"       # kept out of git by .gitignore: a mine's boundary is private
+GAP_M = 15.0            # how far inside the fence the drone flies, unless changed
+GAP_RANGE_M = (5.0, 100.0)
+SPEED_MPS = 5.0         # for the time estimate only: on the slow side, so it isn't hopeful
 EXAMPLES = "Try -20.1234, 30.5678 or 20\u00b07'24\"S 30\u00b034'4\"E, or a full Google Maps link."
 
 
@@ -189,6 +195,8 @@ class GpsSite:
     """The fence, as pins in order round the edge."""
     name: str
     pins: list[Pin] = field(default_factory=list)
+    gap_m: float = GAP_M
+    confirmed: bool = False
 
     def add(self, loc: Location, name: str = "") -> Pin:
         for i, p in enumerate(self.pins):
@@ -197,15 +205,81 @@ class GpsSite:
                 raise ValueError(f"That's exactly where pin {i + 1} already is.")
         pin = Pin(loc.lat, loc.lon, name.strip())
         self.pins.append(pin)
+        self.confirmed = False
         return pin
+
+    def place(self, index: int, lat: float, lon: float) -> None:
+        """Put a pin somewhere else (dragged on the map)."""
+        loc = _checked(lat, lon)
+        self.pins[index].lat, self.pins[index].lon = loc.lat, loc.lon
+        self.confirmed = False
+
+    def remove(self, index: int) -> Pin:
+        self.confirmed = False
+        return self.pins.pop(index)
+
+    def set_gap(self, metres: float) -> None:
+        low, high = GAP_RANGE_M
+        if not low <= metres <= high:
+            raise ValueError(f"The safety gap must be between {low:g} and {high:g} m.")
+        if metres != self.gap_m:
+            self.gap_m, self.confirmed = float(metres), False
+
+    def confirm(self) -> None:
+        problem = measure(self).problem
+        if problem:
+            raise ValueError(problem)
+        self.confirmed = True
 
     def move(self, index: int, by: int) -> int:
         """Move a pin up (-1) or down (+1) the list. Returns where it is now."""
         to = index + by
         if 0 <= index < len(self.pins) and 0 <= to < len(self.pins):
             self.pins.insert(to, self.pins.pop(index))
+            self.confirmed = False
             return to
         return index
+
+
+# ---------- the finished shape ----------
+
+@dataclass
+class Shape:
+    """What the pins add up to."""
+    problem: str = ""                   # why it can't be used yet, or ""
+    length_m: float = 0.0               # all the way round the fence
+    area_m2: float = 0.0
+    routes: list[list[tuple[float, float]]] = field(default_factory=list)   # flight path, (lat, lon)
+    route_m: float = 0.0
+    patrol_s: float = 0.0               # about how long one lap takes
+
+
+def measure(site: GpsSite, scan_dps: float = 30.0) -> Shape:
+    """scan_dps: how fast the drone turns when it stops to look round."""
+    if len(site.pins) < 3:
+        return Shape("A fence needs at least 3 pins.")
+    frame = gps_maths.LocalFrame(sum(p.lat for p in site.pins) / len(site.pins),
+                                 sum(p.lon for p in site.pins) / len(site.pins))
+    fence = [frame.to_metres(p.lat, p.lon) for p in site.pins]
+    shape = Shape(length_m=gps_maths.loop_length(fence))
+    if not geometry.is_simple_polygon(fence):
+        shape.problem = "The fence lines cross each other. Put the pins in order round the edge."
+        return shape                    # a crossed shape has no real inside, so no area either
+    shape.area_m2 = geometry.polygon_area(fence)
+    loops = gps_maths.inset(fence, site.gap_m)
+    shape.routes = [[frame.to_latlon(*p) for p in loop] for loop in loops]
+    if not loops:
+        shape.problem = (f"There's no room to fly {site.gap_m:g} m inside this fence. "
+                         "Check the pins, or make the safety gap smaller.")
+    elif len(loops) > 1:
+        shape.problem = (f"Part of the site is too narrow to fly through with a {site.gap_m:g} m gap each side, so the "
+                         f"flight path is in {len(loops)} pieces. Make each piece its own site, or make the gap smaller.")
+    shape.route_m = sum(map(gps_maths.loop_length, loops))
+    # At every corner the drone stops and turns all the way round, in four
+    # quarter turns with a short pause after each (see mission.py).
+    corners = sum(map(len, loops))
+    shape.patrol_s = shape.route_m / SPEED_MPS + corners * 4 * (90 / scan_dps + 0.5)
+    return shape
 
 
 # ---------- saving: one private file per site ----------
@@ -229,7 +303,8 @@ def saved_sites(folder: str) -> list[str]:
 
 def save(site: GpsSite, path: str) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    data = {"name": site.name, "map_system": "WGS84", "confirmed": False,
+    data = {"name": site.name, "map_system": "WGS84", "confirmed": site.confirmed,
+            "safety_gap_m": site.gap_m,
             "pins": [{"name": p.name, "lat": round(p.lat, 7), "lon": round(p.lon, 7)} for p in site.pins]}
     tmp = path + ".tmp"
     # 0o600: only this computer user can read it.
@@ -252,6 +327,9 @@ def load(path: str) -> GpsSite:
             _checked(p.lat, p.lon)
         if data.get("map_system") != "WGS84":
             raise ValueError("it isn't in WGS84, the system GPS uses")
-        return GpsSite(str(data["name"]), pins)
+        gap = float(data.get("safety_gap_m", GAP_M))
+        if not GAP_RANGE_M[0] <= gap <= GAP_RANGE_M[1]:
+            raise ValueError("its safety gap isn't a usable number")
+        return GpsSite(str(data["name"]), pins, gap, data.get("confirmed") is True)
     except (OSError, yaml.YAMLError, KeyError, TypeError, AttributeError, ValueError) as e:
         raise ValueError(f"Could not read {os.path.basename(path)}: {e}") from None
